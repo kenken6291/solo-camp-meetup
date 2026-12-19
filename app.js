@@ -122,7 +122,7 @@
   async function fileUrl(fileId) {
     if (!fileId) return '';
     if (fileCache.has(fileId)) return fileCache.get(fileId);
-    const r = await api('getFile', { fileId }, { loading: false });
+    const r = await api(state.guest ? 'publicGetFile' : 'getFile', { fileId }, { loading: false });
     const u = b64ToBlobUrl(r.data, r.mimeType);
     fileCache.set(fileId, u);
     return u;
@@ -153,11 +153,12 @@
 
   function eventShareText(ev) {
     return `【ソロキャン集合】${ev.title}\n📅 ${fmtRange(ev)}${ev.meetTime ? ' ' + ev.meetTime : ''}\n` +
-      (ev.siteName ? `📍 ${ev.siteName}\n` : '') + `${eventLink(ev.id)}\n※見るにはログインが必要です（共有された方のみ表示）`;
+      (ev.siteName ? `📍 ${ev.siteName}\n` : '') + `${eventLink(ev.id)}\n${ev.visibility === 'public' || ev.isPublic ? '※ログインなしで誰でも見られます（参加・書き込みは会員登録）' : '※見るにはログインが必要です（' + (ev.visibility === 'all' || ev.isPublicAll ? '会員登録すれば誰でも見られます' : '共有された方のみ表示') + '）'}`;
   }
 
   async function lineShareEvent(ev) {
-    if (ev.mine && ev.visibility !== 'shared') {
+    if (ev.mine && (ev.visibility === 'all' || ev.visibility === 'public')) { /* 全員に公開中：確認不要 */ }
+    else if (ev.mine && ev.visibility !== 'shared') {
       if (confirm('この集合は「非公開」のため、リンクを送っても相手は見られません。\n公開相手を選びますか？')) { openShareModal(ev); return; }
     } else if (ev.mine && (!ev.sharedWith || !ev.sharedWith.length)) {
       if (confirm('公開相手がまだ選ばれていません。\n相手を選びますか？')) { openShareModal(ev); return; }
@@ -353,7 +354,38 @@
 
   /* ================= アプリ本体 ================= */
   let appReady = false;
+  // ゲスト（ログインなし）：一般公開の集合を閲覧のみ
+  function enterGuest() {
+    state.guest = true; state.token = ''; state.user = null;
+    document.body.classList.add('guest');
+    showScreen('appScreen');
+    setBg(false);
+    $('#whoLabel').textContent = 'ゲスト（閲覧のみ）';
+    $('#listNote').textContent = 'ログインせずに見られる「一般公開」の集合です。参加・コメント・写真の登録は会員登録（無料）のうえログインしてください。';
+    if (!appReady) { setupApp(); appReady = true; }
+    $('#listFilter').value = 'all';
+    switchTab('list');
+    loadEvents().then(() => {
+      const pending = sessionStorage.getItem(LS.pending);
+      if (pending) { sessionStorage.removeItem(LS.pending); openEvent(pending); }
+    });
+  }
+
+  // ゲストからログイン画面へ（見ていた集合はログイン後に開く）
+  function guestToLogin() {
+    if (state.currentEvent && !$('#eventModal').hidden) sessionStorage.setItem(LS.pending, state.currentEvent.id);
+    closeAllModals();
+    $('#menu').hidden = true;
+    state.guest = false;
+    document.body.classList.remove('guest');
+    fileCache.forEach(u => URL.revokeObjectURL(u)); fileCache.clear();
+    showAuth();
+  }
+
   function enterApp() {
+    state.guest = false;
+    document.body.classList.remove('guest');
+    $('#listNote').textContent = '表示されるのは「自分が作った集合」「あなたに共有された集合」「全員・一般公開の集合」です。';
     showScreen('appScreen');
     setBg(false);
     $('#whoLabel').textContent = state.user ? state.user.nickname + ' さん' : '';
@@ -438,7 +470,7 @@
 
   /* ================= 集合一覧 ================= */
   async function loadEvents() {
-    const r = await run(() => api('listEvents', {}, { text: '読み込み中…' }));
+    const r = await run(() => api(state.guest ? 'publicListEvents' : 'listEvents', {}, { text: '読み込み中…' }));
     if (!r) return;
     state.events = r.events;
     renderEventList();
@@ -459,8 +491,10 @@
 
   function eventCardHtml(ev) {
     const vis = ev.mine
-      ? (ev.visibility === 'shared' ? `<span class="badge shared">公開 ${ev.sharedWith.length}人</span>` : '<span class="badge private">非公開</span>')
-      : `<span class="badge">by ${esc(ev.ownerName)}</span>`;
+      ? (ev.visibility === 'public' ? '<span class="badge public">一般公開</span>'
+        : ev.visibility === 'all' ? '<span class="badge all">全員に公開</span>'
+        : ev.visibility === 'shared' ? `<span class="badge shared">公開 ${ev.sharedWith.length}人</span>` : '<span class="badge private">非公開</span>')
+      : `<span class="badge">by ${esc(ev.ownerName)}</span>${ev.isPublic ? '<span class="badge public">一般公開</span>' : ev.isPublicAll ? '<span class="badge all">全員に公開</span>' : ''}`;
     const st = ev.myStatus === 'going' ? '<span class="badge going">参加</span>' : ev.myStatus === 'maybe' ? '<span class="badge going">たぶん</span>' : '';
     return `<article class="ev-card" data-id="${esc(ev.id)}">
       <div>${vis}${st}</div>
@@ -852,18 +886,25 @@
   function closeAllModals() { $$('.modal').forEach(m => { m.hidden = true; }); stopMic(); }
 
   async function openEvent(id) {
-    const r = await run(() => api('getEvent', { id }, { text: '読み込み中…' }));
+    const r = await run(() => api(state.guest ? 'publicGetEvent' : 'getEvent', { id }, { text: '読み込み中…' }));
     if (!r) return;
     state.currentEvent = r.event;
     renderEventDetail(r.event);
     openModal('eventModal');
   }
 
+  function guestPrompt(what) {
+    return `<div class="guest-prompt"><span>✍ ${what}は会員（無料）だけができます</span><button type="button" class="btn small primary" data-guest-login>ログイン／新規登録</button></div>`;
+  }
+
   function renderEventDetail(ev) {
     const box = $('#eventDetail');
+    const g = !!state.guest;
     const vis = ev.mine
-      ? (ev.visibility === 'shared' ? `<span class="badge shared">公開中：${ev.sharedWith.map(p => esc(p.nickname)).join('、') || '相手未選択'}</span>` : '<span class="badge private">非公開（自分だけ）</span>')
-      : `<span class="badge">主催：${esc(ev.ownerName)}</span>`;
+      ? (ev.visibility === 'public' ? '<span class="badge public">🌍 一般公開中（ログインなしでも閲覧可）</span>'
+        : ev.visibility === 'all' ? '<span class="badge all">🌐 登録者全員に公開中</span>'
+        : ev.visibility === 'shared' ? `<span class="badge shared">公開中：${ev.sharedWith.map(p => esc(p.nickname)).join('、') || '相手未選択'}</span>` : '<span class="badge private">非公開（自分だけ）</span>')
+      : `<span class="badge">主催：${esc(ev.ownerName)}</span>${ev.isPublic ? '<span class="badge public">🌍 一般公開</span>' : ev.isPublicAll ? '<span class="badge all">全員に公開</span>' : ''}`;
     const hasLoc = ev.lat !== null && ev.lng !== null && !isNaN(ev.lat);
     box.innerHTML = `<div class="ev-detail">
       <div>${vis}</div>
@@ -881,7 +922,7 @@
       ${ev.rules ? `<div class="section"><h4>📋 ルール・お願い</h4><div class="desc">${esc(ev.rules)}</div></div>` : ''}
       <div class="section"><h4>📸 アルバム（写真・動画・YouTube）<span class="small-text"> ${(ev.media || []).length} / ${ev.mediaMax || 60}</span></h4>
         <div id="albumBox"></div>
-        <div class="album-add">
+        ${g ? guestPrompt('写真・動画の登録') : `<div class="album-add">
           <label class="btn small">📷🎬 写真・動画を追加<input type="file" id="albumFileInput" accept="image/*,video/mp4,video/webm,video/quicktime" multiple hidden></label>
           <div class="row gap">
             <input id="albumYtInput" class="maplink-input" placeholder="YouTube のリンク（https://youtu.be/…）" autocomplete="off">
@@ -889,7 +930,7 @@
           </div>
           <input id="albumCaption" maxlength="100" placeholder="ひとこと（任意）">
           <p class="small-text note">動画は1本20MBまで。長い動画は YouTube のリンクで登録できます。</p>
-        </div>
+        </div>`}
       </div>
       ${hasLoc ? `<div class="section"><h4>🗺️ 場所</h4><div id="detailMap" class="detail-map"></div>
         <div class="row gap wrap" style="margin-top:6px">
@@ -898,10 +939,10 @@
 
       <div class="section"><h4>🔊 ナレーション（Gemini TTS）</h4>
         <div id="detailAudio"></div>
-        <div class="row gap wrap">
+        ${g ? '<p class="note">読み上げは会員向けの機能です。</p>' : `<div class="row gap wrap">
           <select id="detailVoice" style="width:auto"></select>
           <button class="btn small" id="narrateBtn">紹介文を作って読み上げ</button>
-        </div>
+        </div>`}
       </div>
 
       <div class="section"><h4>🌍 Google Earth Studio</h4>
@@ -923,11 +964,11 @@
       <div class="section"><h4>🙋 参加</h4>
         <div class="participants">${ev.participants.length ? ev.participants.map(p =>
           `<span class="person-chip">${esc(p.nickname)}${p.status === 'maybe' ? '（たぶん）' : ''}</span>`).join('') : '<span class="note">まだいません</span>'}</div>
-        <div class="row gap wrap" style="margin-top:8px">
+        ${g ? guestPrompt('参加の登録') : `<div class="row gap wrap" style="margin-top:8px">
           <button class="btn small ${ev.myStatus === 'going' ? 'primary' : ''}" data-join="going">参加する</button>
           <button class="btn small ${ev.myStatus === 'maybe' ? 'primary' : ''}" data-join="maybe">たぶん参加</button>
           ${ev.myStatus && ev.myStatus !== 'cancel' ? '<button class="btn small ghost" data-join="cancel">取り消す</button>' : ''}
-        </div>
+        </div>`}
       </div>
 
       <div class="section"><h4>💬 ひとことボード</h4>
@@ -935,11 +976,11 @@
           ${(c.mine || ev.mine) ? `<button class="del" data-del-comment="${esc(c.id)}" title="削除">×</button>` : ''}
           <span class="by">${esc(c.nickname)}</span><span class="when">${esc(fmtDateTime(c.createdAt))}</span>
           <div>${esc(c.text)}</div></div>`).join('') || '<span class="note">まだ書き込みはありません</span>'}</div>
-        <form id="commentForm" class="row gap">
+        ${g ? guestPrompt('書き込み') : `<form id="commentForm" class="row gap">
           <input name="text" id="commentText" maxlength="500" placeholder="連絡や感想をどうぞ">
           <button type="button" class="mic" data-mic="commentText" title="音声入力">🎤</button>
           <button class="btn small primary" type="submit">送信</button>
-        </form>
+        </form>`}
       </div>
 
       <div class="section row gap wrap">
@@ -975,12 +1016,12 @@
 
     // 声の選択
     const vs = $('#detailVoice');
-    vs.innerHTML = (C.TTS_VOICES || [{ id: 'Kore', label: 'Kore' }]).map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
-    vs.value = state.ai.voice;
+    if (vs) vs.innerHTML = (C.TTS_VOICES || [{ id: 'Kore', label: 'Kore' }]).map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
+    if (vs) vs.value = state.ai.voice;
 
     // アルバム
     renderAlbum(ev);
-    $('#albumFileInput').addEventListener('change', e => {
+    if (!g) $('#albumFileInput').addEventListener('change', e => {
       const items = classifyFiles(e.target.files);
       e.target.value = '';
       if (!items.length) return;
@@ -1000,8 +1041,8 @@
         refreshDetail(ev.id);
       });
     };
-    $('#albumYtAdd').addEventListener('click', addYt);
-    $('#albumYtInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addYt(); } });
+    if (!g) $('#albumYtAdd').addEventListener('click', addYt);
+    if (!g) $('#albumYtInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addYt(); } });
 
     // イベント
     $$('[data-join]', box).forEach(b => b.addEventListener('click', () => run(async () => {
@@ -1014,7 +1055,7 @@
       run(async () => { await api('deleteComment', { commentId: b.dataset.delComment }); refreshDetail(ev.id); });
     }));
     $$('.mic', box).forEach(b => b.addEventListener('click', () => toggleMic(b)));
-    $('#commentForm').addEventListener('submit', e => {
+    if (!g) $('#commentForm').addEventListener('submit', e => {
       e.preventDefault();
       const t = e.target.text.value.trim();
       if (!t) return;
@@ -1024,7 +1065,7 @@
     $('#lineShareBtn').addEventListener('click', () => lineShareEvent(ev));
     $('#copyLinkBtn').addEventListener('click', () => copyText(eventLink(ev.id)));
     if ($('#osShareBtn')) $('#osShareBtn').addEventListener('click', () => navigator.share({ title: ev.title, text: eventShareText(ev) }).catch(() => {}));
-    $('#narrateBtn').addEventListener('click', () => narrateEvent(ev));
+    if (!g) $('#narrateBtn').addEventListener('click', () => narrateEvent(ev));
     if ($('#kmlBtn')) $('#kmlBtn').addEventListener('click', () => download(`${ev.title}.kml`, buildKml(ev), 'application/vnd.google-earth.kml+xml'));
     if ($('#copyCoord')) $('#copyCoord').addEventListener('click', () => copyText(`${ev.lat}, ${ev.lng}`));
 
@@ -1045,7 +1086,7 @@
   }
 
   async function refreshDetail(id) {
-    const r = await run(() => api('getEvent', { id }, { loading: false }));
+    const r = await run(() => api(state.guest ? 'publicGetEvent' : 'getEvent', { id }, { loading: false }));
     if (!r) return;
     state.currentEvent = r.event;
     renderEventDetail(r.event);
@@ -1116,10 +1157,10 @@
     if (!state.myEvents.length) { box.innerHTML = '<div class="empty">自分が作った集合はまだありません。</div>'; return; }
     box.innerHTML = state.myEvents.map(ev => `<div class="share-row" data-id="${esc(ev.id)}">
       <div><div class="title" data-open-detail>${esc(ev.title)}</div><div class="small-text">📅 ${esc(fmtRange(ev))}</div></div>
-      <label class="switch"><input type="checkbox" data-vis ${ev.visibility === 'shared' ? 'checked' : ''}><span class="slider"></span><span data-vis-label>${ev.visibility === 'shared' ? '公開' : '非公開'}</span></label>
-      <div class="people">${ev.sharedWith.length ? ev.sharedWith.map(p => `<span class="person-chip">${esc(p.nickname)}</span>`).join('') : '<span class="small-text">公開相手：未選択</span>'}</div>
+      <label class="switch"><input type="checkbox" data-vis ${ev.visibility !== 'private' ? 'checked' : ''}><span class="slider"></span><span data-vis-label>${ev.visibility === 'public' ? '一般公開' : ev.visibility === 'all' ? '全員に公開' : ev.visibility === 'shared' ? '公開' : '非公開'}</span></label>
+      <div class="people">${ev.visibility === 'public' ? '<span class="badge public">🌍 一般公開（ログインなしでも閲覧可）</span>' : ev.visibility === 'all' ? '<span class="badge all">🌐 登録者全員</span>' : ev.sharedWith.length ? ev.sharedWith.map(p => `<span class="person-chip">${esc(p.nickname)}</span>`).join('') : '<span class="small-text">公開相手：未選択</span>'}</div>
       <div class="acts">
-        <button class="btn small" data-pick>相手を選ぶ（${ev.sharedWith.length}人）</button>
+        <button class="btn small" data-pick>${ev.visibility === 'all' || ev.visibility === 'public' ? '公開範囲を変える' : `相手を選ぶ（${ev.sharedWith.length}人）`}</button>
         <button class="btn small line" data-line>LINEで送る</button>
       </div>
     </div>`).join('');
@@ -1132,7 +1173,7 @@
         const on = e.target.checked;
         if (on && !ev.sharedWith.length) {
           e.target.checked = false;
-          toast('公開する相手を選んでください');
+          toast('公開範囲（選んだ相手／登録者全員）を選んでください');
           openShareModal(ev, true);
           return;
         }
@@ -1167,19 +1208,26 @@
       (contacts.length ? '<button class="btn small ghost" data-grp-none>すべて外す</button>' : '');
     $$('[data-grp-all]').forEach(b => b.addEventListener('click', () => $$(`#shareChecklist input[data-grp="${CSS.escape(b.dataset.grpAll)}"]`).forEach(i => { i.checked = true; })));
     const none = $('[data-grp-none]'); if (none) none.addEventListener('click', () => $$('#shareChecklist input').forEach(i => { i.checked = false; }));
-    $('#shareVisible').checked = turnOn ? true : ev.visibility === 'shared';
+    const vis0 = ev.visibility === 'public' ? 'public' : ev.visibility === 'all' ? 'all' : (turnOn || ev.visibility === 'shared') ? 'shared' : 'private';
+    $$('input[name="shareVis"]').forEach(r => { r.checked = r.value === vis0; });
+    // 「登録者全員」なら相手のチェックは不要なので薄く表示
+    const syncList = () => { const v = ($('input[name="shareVis"]:checked') || {}).value; $('#shareChecklist').style.opacity = (v === 'all' || v === 'public') ? .45 : 1; };
+    $$('input[name="shareVis"]').forEach(r => { r.onchange = syncList; });
+    syncList();
     openModal('shareModal');
   }
 
   function saveShareModal() {
     const ev = state.shareTarget;
     const ids = $$('#shareChecklist input:checked').map(i => i.value);
-    let vis = $('#shareVisible').checked ? 'shared' : 'private';
-    if (vis === 'shared' && !ids.length) { toast('公開する場合は、相手を1人以上選んでください', true); return; }
+    const vis = ($('input[name="shareVis"]:checked') || {}).value || 'private';
+    if (vis === 'shared' && !ids.length) { toast('「選んだ相手だけに公開」の場合は、相手を1人以上選んでください（全員に見せるなら「登録者全員に公開」）', true); return; }
+    if (vis === 'public' && ev.visibility !== 'public' && !confirm('この集合を「一般公開」にしますか？\n登録していない人も含め、リンクを知っている人やゲストの誰でも、内容・参加者のニックネーム・コメント・アルバムを見られます。\n（参加・書き込みは会員だけです）')) return;
+    if (vis === 'all' && ev.visibility !== 'all' && !confirm('この集合を、ソロキャン集合の登録者全員が見られるようにしますか？\n（参加・コメント・アルバムへの追加も全員ができます）')) return;
     run(async () => {
       const r = await api('setShares', { id: ev.id, memberIds: ids, visibility: vis }, { text: '保存中…' });
       $('#shareModal').hidden = true;
-      toast(r.visibility === 'shared' ? `${r.count}人に公開しました` : `非公開で保存しました（相手 ${r.count}人を登録済み）`);
+      toast(r.visibility === 'public' ? '一般公開にしました（ログインなしでも見られます）' : r.visibility === 'all' ? '登録者全員に公開しました' : r.visibility === 'shared' ? `${r.count}人に公開しました` : `非公開で保存しました（相手 ${r.count}人を登録済み）`);
       if (!$('#eventModal').hidden && state.currentEvent && state.currentEvent.id === ev.id) refreshDetail(ev.id);
       loadShares(); loadEvents();
     });
@@ -1333,6 +1381,8 @@
       if (op) { $('#menu').hidden = true; openModal(op.dataset.open); return; }
       if (e.target.closest('[data-close]')) { closeModal(e.target); return; }
       if (e.target.closest('[data-action="logout"]')) { logout(); return; }
+      if (e.target.closest('[data-action="login"]') || e.target.closest('[data-guest-login]')) { guestToLogin(); return; }
+      if (e.target.closest('[data-action="guest"]')) { enterGuest(); return; }
       const micBtn = e.target.closest('.mic');
       if (micBtn && !micBtn.closest('#eventDetail')) { toggleMic(micBtn); }
     });
@@ -1367,6 +1417,14 @@
       } catch (e) {
         clearSession();
       }
+    }
+    if (evId) {
+      // 一般公開の集合ならログインなしで表示
+      try {
+        await api('publicGetEvent', { id: evId }, { text: '読み込み中…' });
+        enterGuest();
+        return;
+      } catch (e) { /* 会員限定 */ }
     }
     showAuth();
     if (evId) toast('共有された集合を見るにはログインしてください');

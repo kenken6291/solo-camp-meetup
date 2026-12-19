@@ -21,7 +21,7 @@
  * ※ コードを変更したら「デプロイ → デプロイを管理 → 編集 → バージョン：新バージョン」で再デプロイしてください。
  */
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.3.0';
 const APP_NAME = 'ソロキャン集合';
 const SESSION_SEC = 21600; // 6時間
 const MAX_FAIL = 5;
@@ -56,7 +56,9 @@ function doPost(e) {
   try {
     const action = String(req.action || '');
     const open = {
-      ping: actPing_, register: actRegister_, login: actLogin_, forgot: actForgot_
+      ping: actPing_, register: actRegister_, login: actLogin_, forgot: actForgot_,
+      // 一般公開（ログイン不要・閲覧のみ）
+      publicListEvents: actPublicListEvents_, publicGetEvent: actPublicGetEvent_, publicGetFile: actPublicGetFile_
     };
     if (open[action]) return out_(open[action](req));
 
@@ -461,12 +463,17 @@ function actRemoveContact_(req, user) {
 
 /* ========================= 集合（イベント） ========================= */
 
+// 公開設定：private（自分だけ）／shared（選んだ相手）／all（登録者全員）
+// public（一般公開：ログインしていない人も閲覧可。書き込みは会員のみ）
+function normVis_(v) { return v === 'shared' || v === 'all' || v === 'public' ? v : 'private'; }
+
 function sharedList_(ev) {
   try { const a = JSON.parse(ev.sharedWith || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
 }
 
 function canView_(ev, user) {
   if (ev.ownerId === user.memberId) return true;
+  if (ev.visibility === 'all' || ev.visibility === 'public') return true; // 登録者全員／一般公開
   return ev.visibility === 'shared' && sharedList_(ev).indexOf(user.memberId) >= 0;
 }
 
@@ -483,6 +490,8 @@ function eventView_(ev, user, map, joins) {
     style: ev.style, description: ev.description, rules: ev.rules,
     hasPhoto: !!ev.photoFileId, hasVideo: !!ev.videoFileId, hasAudio: !!ev.audioFileId,
     photoFileId: ev.photoFileId, videoFileId: ev.videoFileId, audioFileId: ev.audioFileId,
+    isPublicAll: ev.visibility === 'all',
+    isPublic: ev.visibility === 'public',
     goingCount: going, maybeCount: js.length - going, myStatus: my ? my.status : '',
     mine: mine, createdAt: ev.createdAt, updatedAt: ev.updatedAt
   };
@@ -510,6 +519,11 @@ function actGetEvent_(req, user) {
   const ev = findEvent_(req.id);
   if (!ev) return { ok: false, error: 'この集合は見つかりません（削除された可能性があります）' };
   if (!canView_(ev, user)) return { ok: false, code: 'FORBIDDEN', error: 'この集合は非公開、またはあなたに共有されていません。主催者に共有をお願いしてください。' };
+  return { ok: true, event: eventDetail_(ev, user) };
+}
+
+// 詳細表示用（会員・ゲスト共通。ゲストは user = { memberId: '' }）
+function eventDetail_(ev, user) {
   const map = userMap_();
   const joins = readAll_('Joins');
   const view = eventView_(ev, user, map, joins);
@@ -523,10 +537,10 @@ function actGetEvent_(req, user) {
     .map(m => ({
       id: m.id, type: m.type, fileId: m.fileId, youtubeId: m.youtubeId, mimeType: m.mimeType, caption: m.caption,
       nickname: (map[m.memberId] || {}).nickname || '(退会者)', createdAt: m.createdAt,
-      canDelete: m.memberId === user.memberId || ev.ownerId === user.memberId
+      canDelete: !!user.memberId && (m.memberId === user.memberId || ev.ownerId === user.memberId)
     }));
   view.mediaMax = MAX_MEDIA_PER_EVENT;
-  return { ok: true, event: view };
+  return view;
 }
 
 function actSaveEvent_(req, user) {
@@ -582,7 +596,7 @@ function actSetVisibility_(req, user) {
   return withLock_(() => {
     const ev = findEvent_(req.id);
     if (!ev || ev.ownerId !== user.memberId) return { ok: false, error: '変更できるのは主催者だけです' };
-    ev.visibility = req.visibility === 'shared' ? 'shared' : 'private';
+    ev.visibility = normVis_(req.visibility);
     ev.updatedAt = nowIso_();
     update_('Events', ev._row, ev);
     return { ok: true, visibility: ev.visibility };
@@ -600,7 +614,7 @@ function actSetShares_(req, user) {
       .filter(id => allowed[id] || current.indexOf(id) >= 0) // 共有相手に登録済みの人のみ
       .filter((id, i, a) => a.indexOf(id) === i && id !== user.memberId);
     ev.sharedWith = JSON.stringify(ids);
-    if (typeof req.visibility === 'string') ev.visibility = req.visibility === 'shared' ? 'shared' : 'private';
+    if (typeof req.visibility === 'string') ev.visibility = normVis_(req.visibility);
     ev.updatedAt = nowIso_();
     update_('Events', ev._row, ev);
     return { ok: true, count: ids.length, visibility: ev.visibility };
@@ -705,6 +719,39 @@ function actGetFile_(req, user) {
     if (m) ev = findEvent_(m.eventId);
   }
   if (!ev || !canView_(ev, user)) return { ok: false, error: 'このファイルを表示する権限がありません' };
+  const blob = DriveApp.getFileById(fileId).getBlob();
+  return { ok: true, mimeType: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
+}
+
+/* ========================= 一般公開（ログイン不要の閲覧） ========================= */
+
+const GUEST_ = { memberId: '' };
+
+function actPublicListEvents_() {
+  const map = userMap_();
+  const joins = readAll_('Joins');
+  const list = readAll_('Events').filter(ev => ev.visibility === 'public')
+    .map(ev => eventView_(ev, GUEST_, map, joins))
+    .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
+  return { ok: true, events: list };
+}
+
+function actPublicGetEvent_(req) {
+  const ev = findEvent_(req.id);
+  if (!ev) return { ok: false, error: 'この集合は見つかりません（削除された可能性があります）' };
+  if (ev.visibility !== 'public') return { ok: false, code: 'NEED_LOGIN', error: 'この集合は会員限定です。ログインしてご覧ください。' };
+  return { ok: true, event: eventDetail_(ev, GUEST_) };
+}
+
+function actPublicGetFile_(req) {
+  const fileId = String(req.fileId || '');
+  if (!fileId) return { ok: false, error: 'ファイルIDがありません' };
+  let ev = readAll_('Events').find(e => e.photoFileId === fileId || e.videoFileId === fileId || e.audioFileId === fileId);
+  if (!ev) {
+    const m = readAll_('Media').find(x => x.fileId === fileId);
+    if (m) ev = findEvent_(m.eventId);
+  }
+  if (!ev || ev.visibility !== 'public') return { ok: false, error: 'このファイルは公開されていません' };
   const blob = DriveApp.getFileById(fileId).getBlob();
   return { ok: true, mimeType: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
 }

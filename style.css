@@ -236,6 +236,15 @@ audio { width: 100%; margin-top: 8px; }
 .album-item .kind { position: absolute; left: 6px; top: 6px; background: rgba(0,0,0,.55); color: #fff; font-size: .7rem; padding: .1em .45em; border-radius: 6px; pointer-events: none; }
 .album-item .cap { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(transparent, rgba(0,0,0,.7)); color: #fff; font-size: .72rem; padding: 1.2em .5em .35em; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .album-item .del { position: absolute; right: 5px; top: 5px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0,0,0,.6); color: #fff; cursor: pointer; font-size: 1rem; line-height: 1; z-index: 2; }
+.vis-choice { display: flex; flex-direction: column; gap: .3em; margin-bottom: .7em; }
+.badge.all { background: #2f6fb0; color: #fff; }
+.badge.public { background: #2e8b57; color: #fff; }
+.guest-only { display: none !important; }
+body.guest .guest-only { display: inline-flex !important; }
+body.guest .menu .guest-only { display: block !important; }
+body.guest .member-only { display: none !important; }
+.guest-entry { margin-top: .8em; }
+.guest-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin-top: .5em; padding: .55em .7em; border-radius: 10px; background: rgba(46,139,87,.1); border: 1px dashed rgba(46,139,87,.5); font-size: .88rem; }
 .lightbox { position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,.92); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 1em; }
 .lightbox img { max-width: 100%; max-height: 82vh; border-radius: 8px; }
 .lightbox p { color: #eee; margin: .6em 0 0; font-size: .9rem; text-align: center; }

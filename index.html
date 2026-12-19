@@ -65,6 +65,8 @@
       <button class="btn primary block" type="submit">仮パスワードを再発行</button>
     </form>
 
+    <button class="btn ghost block guest-entry" type="button" data-action="guest">🌍 ログインせずに「一般公開」の集合を見る</button>
+
     <div class="auth-foot">
       <button class="link-btn" data-open="helpModal">📖 使い方</button>
       <details class="conn-settings">
@@ -100,12 +102,14 @@
     <div class="app-title">⛺ <span>ソロキャン集合</span></div>
     <div class="header-right">
       <span class="who" id="whoLabel"></span>
+      <button class="btn small primary guest-only" data-action="login">ログイン</button>
       <button class="icon-btn" id="menuBtn" aria-label="メニュー">☰</button>
       <div class="menu" id="menu" hidden>
         <button data-open="helpModal">📖 使い方</button>
-        <button data-open="aiSettingsModal">🤖 AIの設定</button>
-        <button data-open="pwModal">🔑 パスワード変更</button>
-        <button data-action="logout">🚪 ログアウト</button>
+        <button class="member-only" data-open="aiSettingsModal">🤖 AIの設定</button>
+        <button class="member-only" data-open="pwModal">🔑 パスワード変更</button>
+        <button class="member-only" data-action="logout">🚪 ログアウト</button>
+        <button class="guest-only" data-action="login">🔐 ログイン／新規登録</button>
       </div>
     </div>
   </header>
@@ -113,10 +117,10 @@
   <nav class="main-tabs">
     <button class="mtab active" data-tab="list">🏕️<span>集合一覧</span></button>
     <button class="mtab" data-tab="map">🗺️<span>地図</span></button>
-    <button class="mtab" data-tab="edit">➕<span>作成</span></button>
-    <button class="mtab" data-tab="shares">🔐<span>共有管理</span></button>
-    <button class="mtab" data-tab="contacts">👪<span>共有相手</span></button>
-    <button class="mtab" data-tab="ai">🤖<span>AI</span></button>
+    <button class="mtab member-only" data-tab="edit">➕<span>作成</span></button>
+    <button class="mtab member-only" data-tab="shares">🔐<span>共有管理</span></button>
+    <button class="mtab member-only" data-tab="contacts">👪<span>共有相手</span></button>
+    <button class="mtab member-only" data-tab="ai">🤖<span>AI</span></button>
   </nav>
 
   <main class="content">
@@ -135,7 +139,7 @@
           <button class="btn small" id="reloadList">↻ 更新</button>
         </div>
       </div>
-      <p class="note">表示されるのは「自分が作った集合」と「あなたに共有された集合」だけです。</p>
+      <p class="note" id="listNote">表示されるのは「自分が作った集合」「あなたに共有された集合」「全員・一般公開の集合」です。</p>
       <div id="eventList" class="card-grid"></div>
     </div>
 
@@ -281,7 +285,13 @@
     <p class="note" id="shareModalEvent"></p>
     <div class="row gap wrap" id="shareGroupBtns"></div>
     <div id="shareChecklist" class="share-checklist"></div>
-    <label class="check switch-line"><input type="checkbox" id="shareVisible"> この集合を公開する（選んだ相手だけに表示）</label>
+    <p class="label-like">公開範囲</p>
+    <div class="vis-choice">
+      <label class="check"><input type="radio" name="shareVis" value="private"> 🔒 非公開（自分だけ）</label>
+      <label class="check"><input type="radio" name="shareVis" value="shared"> 👥 選んだ相手だけに公開</label>
+      <label class="check"><input type="radio" name="shareVis" value="all"> 🌐 登録者全員に公開（ソロキャン集合の会員なら誰でも見られます）</label>
+      <label class="check"><input type="radio" name="shareVis" value="public"> 🌍 一般公開（登録していない人も見られます。参加・書き込みは会員だけ）</label>
+    </div>
     <div class="row gap"><button class="btn primary" id="shareSave">保存</button><button class="btn ghost" data-close>キャンセル</button></div>
     <p class="note">相手が一覧にいない場合は「共有相手」タブで会員コードを登録してください。</p>
   </div>
@@ -336,7 +346,7 @@
       <li><b>パスワードを忘れたら</b>：「パスワードを忘れた」から仮パスワードを再発行できます。変更はメニュー ☰ →「パスワード変更」。</li>
       <li><b>共有相手を登録</b>：「共有相手」タブに表示される<b>会員コード</b>を家族・友人と交換し、相手のコードを「家族」「友人」などのラベルで追加します。</li>
       <li><b>集合を作る</b>：「作成」でキャンプ場・日程などを入力し、地図をタップして場所のピンを置きます。🎤 で音声入力もできます（話の途中で間が空いても聞き取りを続けます。止めるときはもう一度 🎤）。</li>
-      <li><b>公開する</b>：作成した集合は<b>最初は非公開</b>です。「共有管理」でスイッチを公開にし、「相手を選ぶ」で見せたい人にチェック。グループ（家族・友人）ごとにまとめて選べます。いつでも非公開に戻せます。</li>
+      <li><b>公開する</b>：作成した集合は<b>最初は非公開</b>です。「共有管理」の「相手を選ぶ」で公開範囲を <b>非公開／選んだ相手だけ／登録者全員／一般公開</b> から選べます。一般公開にすると、ログインしていない人もリンクやログイン画面の「一般公開の集合を見る」から閲覧できます（参加・コメント・写真の登録は会員だけ）。相手を選ぶ場合は見せたい人にチェック。グループ（家族・友人）ごとにまとめて選べます。いつでも非公開に戻せます。</li>
       <li><b>LINEで知らせる</b>：集合の詳細や共有管理の「LINEで送る」で、リンク付きのメッセージをLINEに送れます。リンクを開いた人は、ログインして共有相手に含まれていれば内容を見られます。</li>
       <li><b>参加・コメント</b>：共有された集合では「参加する／たぶん参加」を選び、ひとことボードで連絡し合えます。</li>
       <li><b>AIアシスト</b>：Gemini がプラン提案・持ち物リスト・安全とマナーの注意点・告知文づくりを手伝います。☰ →「AIの設定」でモード（自動／暮らし／詳細な分析）と思考レベル（低・標準・高）を選べます。🔊 で Gemini の音声で読み上げます。</li>
