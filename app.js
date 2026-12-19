@@ -391,6 +391,16 @@
     $('#cancelEdit').addEventListener('click', () => resetEventForm());
     $('#geocodeBtn').addEventListener('click', geocode);
     $('#clearPin').addEventListener('click', () => setEditPin(null));
+    $('#mapLinkBtn').addEventListener('click', () => registerFromMapLink($('#mapLinkInput').value));
+    $('#mapLinkInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); registerFromMapLink(e.target.value); } });
+    $('#mapLinkInput').addEventListener('paste', () => setTimeout(() => registerFromMapLink($('#mapLinkInput').value), 50));
+    $('#mapLinkPaste').addEventListener('click', async () => {
+      try {
+        const t = await navigator.clipboard.readText();
+        if (!t) { toast('クリップボードが空です', true); return; }
+        $('#mapLinkInput').value = t; registerFromMapLink(t);
+      } catch (e) { toast('貼り付けできませんでした。入力欄に長押し（右クリック）で貼り付けてください', true); }
+    });
     $('#aiAnnounceBtn').addEventListener('click', aiAnnounceFromForm);
 
     // 共有相手
@@ -543,6 +553,77 @@
       toast('ピンを置きました（ドラッグで微調整できます）');
     } catch (e) { toast('場所の検索に失敗しました', true); }
     finally { loading(false); }
+  }
+
+  /* ---------- Googleマップ共有リンクから場所を登録 ---------- */
+  // URL・テキストから座標を取り出す（場所そのものの座標 !3d!4d を最優先）
+  function coordsFromText(t) {
+    if (!t) return null;
+    let s = String(t);
+    try { s = decodeURIComponent(s); } catch (e) { /* そのまま */ }
+    const ok = (a, b) => {
+      const la = Number(a), ln = Number(b);
+      return (isFinite(la) && isFinite(ln) && Math.abs(la) <= 90 && Math.abs(ln) <= 180 && !(la === 0 && ln === 0)) ? [la, ln] : null;
+    };
+    const num = '(-?\\d{1,3}(?:\\.\\d+)?)';
+    const pats = [
+      new RegExp('!3d' + num + '!4d' + num),
+      new RegExp('[?&](?:q|query|ll|sll|daddr|destination|center)=(?:loc:)?' + num + '\\s*,\\s*' + num),
+      new RegExp('/search/' + num + ',\\+?\\s*' + num),
+      new RegExp('/place/' + num + ',\\+?\\s*' + num),
+      new RegExp('@' + num + ',' + num),
+      new RegExp('^\\s*' + num + '\\s*[,，、\\s]\\s*' + num + '\\s*$')
+    ];
+    for (const re of pats) { const m = s.match(re); if (m) { const r = ok(m[1], m[2]); if (r) return r; } }
+    return null;
+  }
+  // URL から場所名を取り出す（/place/名前/）
+  function placeNameFromUrl(u) {
+    const m = String(u || '').match(/\/maps\/place\/([^/@?]+)/);
+    if (!m) return '';
+    let n = m[1].replace(/\+/g, ' ');
+    try { n = decodeURIComponent(n); } catch (e) { /* そのまま */ }
+    return /^-?\d/.test(n) ? '' : n.trim();
+  }
+
+  async function registerFromMapLink(raw) {
+    const text = String(raw || '').trim();
+    if (!text) { toast('Googleマップの共有リンクを貼り付けてください', true); return; }
+    const f = $('#eventForm');
+    const urlM = text.match(/https?:\/\/[^\s<>"']+/);
+    const url = urlM ? urlM[0] : '';
+    // 共有テキストに含まれる場所名（URL 以外の 1 行目）
+    let nameHint = text.replace(/https?:\/\/[^\s<>"']+/g, '').split(/\r?\n/).map(x => x.trim()).filter(Boolean)[0] || '';
+    if (coordsFromText(nameHint)) nameHint = '';
+
+    let ll = coordsFromText(url || text);
+    let finalUrl = url;
+    if (!ll && url) {
+      // 短縮リンク（maps.app.goo.gl など）は GAS で展開して座標を取得
+      const r = await run(() => api('resolveMapLink', { url }, { text: 'リンクを読み取り中…' }));
+      if (!r) return;
+      finalUrl = r.url || url;
+      if (r.lat !== null && r.lat !== undefined && r.lng !== null && r.lng !== undefined) ll = [Number(r.lat), Number(r.lng)];
+      if (!nameHint && r.name) nameHint = r.name;
+    }
+    if (!nameHint) nameHint = placeNameFromUrl(finalUrl);
+
+    if (!ll && nameHint) {
+      // 最後の手段：場所名で検索
+      try {
+        loading(true, '場所名で検索中…');
+        const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ja&q=' + encodeURIComponent(nameHint));
+        const j = await res.json();
+        if (j.length) ll = [Number(j[0].lat), Number(j[0].lon)];
+      } catch (e) { /* 無視 */ } finally { loading(false); }
+    }
+    if (!ll) { toast('このリンクから場所を読み取れませんでした。Googleマップの「共有」→「リンクをコピー」のリンクか確認してください', true); return; }
+
+    if (!editMap) initEditMap();
+    setEditPin(ll, true);
+    if (nameHint && !f.siteName.value.trim()) f.siteName.value = nameHint.slice(0, 80);
+    $('#mapLinkInput').value = '';
+    toast('場所を登録しました' + (nameHint ? '：' + nameHint : '') + '（ピンはドラッグで微調整できます）');
   }
 
   /* ================= 作成・編集 ================= */

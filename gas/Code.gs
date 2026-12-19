@@ -21,7 +21,7 @@
  * ※ コードを変更したら「デプロイ → デプロイを管理 → 編集 → バージョン：新バージョン」で再デプロイしてください。
  */
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 const APP_NAME = 'ソロキャン集合';
 const SESSION_SEC = 21600; // 6時間
 const MAX_FAIL = 5;
@@ -66,7 +66,8 @@ function doPost(e) {
       setVisibility: actSetVisibility_, setShares: actSetShares_, myShares: actMyShares_,
       join: actJoin_, comment: actComment_, deleteComment: actDeleteComment_,
       uploadFile: actUploadFile_, getFile: actGetFile_, removeFile: actRemoveFile_,
-      ai: actAi_, tts: actTts_, aiInfo: actAiInfo_
+      ai: actAi_, tts: actTts_, aiInfo: actAiInfo_,
+      resolveMapLink: actResolveMapLink_
     };
     if (!authed[action]) return out_({ ok: false, error: '不明な操作です: ' + action });
     const user = auth_(req.token);
@@ -928,4 +929,104 @@ function setup() {
   Logger.log('スプレッドシート: ' + ss_().getUrl());
   Logger.log('ドライブフォルダ: ' + folder_().getUrl());
   Logger.log('APIキー数: ' + apiKeys_().length);
+}
+
+
+/* ========================= Googleマップ共有リンクの展開 ========================= */
+
+// 許可するホスト（Google のマップ関連のみ。任意の URL へはアクセスしない）
+function isGoogleMapsHost_(host) {
+  host = String(host || '').toLowerCase();
+  return /^(maps\.app\.goo\.gl|goo\.gl|g\.co|maps\.google\.[a-z.]+|(www\.)?google\.[a-z.]+|consent\.google\.[a-z.]+)$/.test(host);
+}
+
+function hostOf_(u) {
+  const m = String(u || '').match(/^https?:\/\/([^\/?#:]+)/i);
+  return m ? m[1] : '';
+}
+
+function coordsFromMapText_(t) {
+  if (!t) return null;
+  let s = String(t);
+  try { s = decodeURIComponent(s); } catch (e) { /* そのまま */ }
+  const num = '(-?\\d{1,3}(?:\\.\\d+)?)';
+  const pats = [
+    new RegExp('!3d' + num + '!4d' + num),
+    new RegExp('[?&](?:q|query|ll|sll|daddr|destination|center)=(?:loc:)?' + num + '\\s*,\\s*' + num),
+    new RegExp('/search/' + num + ',\\+?\\s*' + num),
+    new RegExp('/place/' + num + ',\\+?\\s*' + num),
+    new RegExp('@' + num + ',' + num)
+  ];
+  for (let i = 0; i < pats.length; i++) {
+    const m = s.match(pats[i]);
+    if (m) {
+      const la = Number(m[1]), ln = Number(m[2]);
+      if (isFinite(la) && isFinite(ln) && Math.abs(la) <= 90 && Math.abs(ln) <= 180 && !(la === 0 && ln === 0)) return [la, ln];
+    }
+  }
+  return null;
+}
+
+function placeNameFromMapUrl_(u) {
+  const m = String(u || '').match(/\/maps\/place\/([^\/@?]+)/);
+  if (!m) return '';
+  let n = m[1].replace(/\+/g, ' ');
+  try { n = decodeURIComponent(n); } catch (e) { /* そのまま */ }
+  return /^-?\d/.test(n) ? '' : n.trim();
+}
+
+function actResolveMapLink_(req) {
+  let url = cleanText_(req.url, 2000);
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'URL の形式が正しくありません' };
+  if (!isGoogleMapsHost_(hostOf_(url))) return { ok: false, error: 'Googleマップの共有リンクを貼り付けてください' };
+
+  const opt = { followRedirects: false, muteHttpExceptions: true, headers: { 'Accept-Language': 'ja' } };
+  let ll = coordsFromMapText_(url);
+  let html = '';
+  // リダイレクトを 1 段ずつたどる（各段で Google のホストか確認）
+  for (let i = 0; i < 6 && !ll; i++) {
+    const res = UrlFetchApp.fetch(url, opt);
+    const code = res.getResponseCode();
+    const h = res.getAllHeaders();
+    const loc = h['Location'] || h['location'];
+    if (code >= 300 && code < 400 && loc) {
+      let next = Array.isArray(loc) ? loc[0] : String(loc);
+      if (next.charAt(0) === '/') next = url.match(/^https?:\/\/[^\/]+/i)[0] + next;
+      // 同意画面を経由する場合は continue 先を使う
+      const cm = next.match(/[?&]continue=([^&]+)/);
+      if (/consent\./i.test(hostOf_(next)) && cm) { try { next = decodeURIComponent(cm[1]); } catch (e) { /* そのまま */ } }
+      if (!isGoogleMapsHost_(hostOf_(next))) return { ok: false, error: 'Googleマップ以外のリンクには対応していません' };
+      url = next;
+      ll = coordsFromMapText_(url);
+      continue;
+    }
+    if (code === 200) html = res.getContentText().slice(0, 600000);
+    break;
+  }
+
+  if (!ll && html) {
+    // ページ本文から座標を探す
+    ll = coordsFromMapText_(html);
+    if (!ll) {
+      const m = html.match(/center=(-?\d{1,3}\.\d+)%2C(-?\d{1,3}\.\d+)/) ||
+                html.match(/\[\[\[[\d.]+,(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)\]/);
+      if (m) {
+        // 2 つめのパターンは [経度, 緯度] の順
+        ll = /^center=/.test(m[0]) ? [Number(m[1]), Number(m[2])] : [Number(m[2]), Number(m[1])];
+      }
+    }
+  }
+
+  let name = placeNameFromMapUrl_(url);
+  if (!name && html) {
+    const t = html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i);
+    if (t) name = t[1].split(' · ')[0].replace(/\s*-\s*Google\s*マップ.*$/i, '').trim();
+  }
+  return {
+    ok: true,
+    url: url,
+    name: cleanText_(name, 80),
+    lat: ll ? ll[0] : null,
+    lng: ll ? ll[1] : null
+  };
 }

@@ -128,6 +128,10 @@ label > input, label > select, label > textarea, label > .pw-wrap, label > .row 
 
 .big-map { height: 65vh; border-radius: 12px; margin-top: 10px; }
 .edit-map { height: 280px; border-radius: 12px; border: 1px solid var(--line); }
+.maplink-box { background: rgba(224,122,47,.07); border: 1px dashed var(--line); border-radius: 12px; padding: .5em .7em; margin-bottom: .5em; }
+.maplink-box p { margin: 0 0 .4em; }
+.maplink-box .row { flex-wrap: wrap; }
+.maplink-input { flex: 1 1 14em; min-width: 0; }
 .coord { width: 8.5em; padding: .25em .4em; font-size: .82rem; }
 
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }

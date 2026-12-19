@@ -173,6 +173,14 @@
           <textarea name="rules" rows="3" maxlength="1500" placeholder="例：22時以降は静かに／ゴミは各自持ち帰り"></textarea></label>
         <div class="full">
           <p class="label-like">場所（地図をタップしてピンを置けます）</p>
+          <div class="maplink-box">
+            <p class="small-text">📍 Googleマップで場所を開き「共有」→「リンクをコピー」したものを貼り付けると、ピンを置けます（座標「36.0021, 139.9275」の貼り付けも可）</p>
+            <div class="row gap">
+              <input id="mapLinkInput" class="maplink-input" placeholder="例：https://maps.app.goo.gl/…" autocomplete="off">
+              <button type="button" class="btn small" id="mapLinkPaste" title="クリップボードから貼り付け">📋 貼り付け</button>
+              <button type="button" class="btn small primary" id="mapLinkBtn">リンクから登録</button>
+            </div>
+          </div>
           <div id="editMap" class="edit-map"></div>
           <div class="row gap small-text"><span>緯度 <input name="lat" class="coord" readonly></span><span>経度 <input name="lng" class="coord" readonly></span><button type="button" class="btn small ghost" id="clearPin">ピンを外す</button></div>
         </div>
