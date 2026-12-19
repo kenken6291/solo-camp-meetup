@@ -1,0 +1,900 @@
+/**
+ * ソロキャン集合（solo-camp-meetup） GAS バックエンド
+ * GitHub Pages フロント + GAS + スプレッドシート + Google ドライブ + Gemini / Gemini TTS
+ *
+ * 【スクリプトプロパティ】（プロジェクトの設定 → スクリプト プロパティ）
+ *   GEMINI_API_KEY_1   … 第1優先 APIキー（必須）
+ *   GEMINI_API_KEY_2   … 第2優先 APIキー（任意）
+ *   GEMINI_API_KEY_3   … 第3優先 APIキー（任意）
+ *   SPREADSHEET_ID     … 任意（未設定なら初回に自動作成して保存）
+ *   DRIVE_FOLDER_ID    … 任意（未設定なら初回に自動作成して保存）
+ *   SITE_URL           … 任意（既定: https://kenken6291.github.io/solo-camp-meetup/）
+ *   PEPPER             … 任意（未設定なら自動生成して保存。※後から変えると全員ログイン不可）
+ *   MODEL_HELIUM       … 任意（既定: gemini-3.8-flash）     日々の暮らしをサポート
+ *   MODEL_NEON         … 任意（既定: gemini-4-argon）       詳細な分析
+ *   MODEL_CARBON       … 任意（既定: gemini-4-argon）       コードと複雑な作業
+ *   CARBON_ENABLED     … 任意（"true" で Carbon の鍵を解除。既定は鍵付き＝利用不可）
+ *   MODEL_FALLBACKS    … 任意（カンマ区切り。既定: gemini-3.8-flash,gemini-3.7-flash,gemini-2.5-flash）
+ *   TTS_MODEL          … 任意（既定: gemini-3.8-flash-tts）
+ *   TTS_FALLBACKS      … 任意（既定: gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts）
+ *
+ * ※ コードを変更したら「デプロイ → デプロイを管理 → 編集 → バージョン：新バージョン」で再デプロイしてください。
+ */
+
+const APP_VERSION = '2.0.0';
+const APP_NAME = 'ソロキャン集合';
+const SESSION_SEC = 21600; // 6時間
+const MAX_FAIL = 5;
+const LOCK_MIN = 15;
+const MAX_UPLOAD_BYTES = { photo: 8 * 1024 * 1024, video: 20 * 1024 * 1024 };
+
+const HEADERS = {
+  Users: ['memberId', 'code', 'nickname', 'email', 'salt', 'hash', 'mustChange', 'failCount', 'lockUntil',
+    'contacts', 'agreedAt', 'createdAt', 'lastLogin', 'status'],
+  Events: ['id', 'ownerId', 'title', 'siteName', 'address', 'lat', 'lng', 'startDate', 'endDate', 'meetTime',
+    'capacity', 'fee', 'style', 'description', 'rules', 'visibility', 'sharedWith',
+    'photoFileId', 'videoFileId', 'audioFileId', 'createdAt', 'updatedAt'],
+  Joins: ['eventId', 'memberId', 'status', 'note', 'updatedAt'],
+  Comments: ['id', 'eventId', 'memberId', 'text', 'createdAt']
+};
+
+/* ========================= エントリポイント ========================= */
+
+function doGet() {
+  return out_({ ok: true, app: APP_NAME, version: APP_VERSION });
+}
+
+function doPost(e) {
+  let req = {};
+  try {
+    req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return out_({ ok: false, error: 'リクエストの形式が正しくありません' });
+  }
+  try {
+    const action = String(req.action || '');
+    const open = {
+      ping: actPing_, register: actRegister_, login: actLogin_, forgot: actForgot_
+    };
+    if (open[action]) return out_(open[action](req));
+
+    const authed = {
+      me: actMe_, logout: actLogout_, changePassword: actChangePassword_,
+      listContacts: actListContacts_, addContact: actAddContact_, removeContact: actRemoveContact_,
+      updateContactLabel: actUpdateContactLabel_,
+      listEvents: actListEvents_, getEvent: actGetEvent_, saveEvent: actSaveEvent_, deleteEvent: actDeleteEvent_,
+      setVisibility: actSetVisibility_, setShares: actSetShares_, myShares: actMyShares_,
+      join: actJoin_, comment: actComment_, deleteComment: actDeleteComment_,
+      uploadFile: actUploadFile_, getFile: actGetFile_, removeFile: actRemoveFile_,
+      ai: actAi_, tts: actTts_, aiInfo: actAiInfo_
+    };
+    if (!authed[action]) return out_({ ok: false, error: '不明な操作です: ' + action });
+    const user = auth_(req.token);
+    if (!user) return out_({ ok: false, code: 'AUTH', error: 'ログインの有効期限が切れました。もう一度ログインしてください。' });
+    if (truthy_(user.mustChange) && action !== 'changePassword' && action !== 'me' && action !== 'logout') {
+      return out_({ ok: false, code: 'MUST_CHANGE', error: '初回ログインのため、パスワードを変更してください。' });
+    }
+    return out_(authed[action](req, user));
+  } catch (err) {
+    console.error(err && err.stack || err);
+    return out_({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+function out_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ========================= 共通 ========================= */
+
+function props_() { return PropertiesService.getScriptProperties(); }
+function prop_(k, d) { const v = props_().getProperty(k); return (v === null || v === '') ? d : v; }
+function truthy_(v) { return v === true || v === 'TRUE' || v === 'true' || v === '1' || v === 1; }
+function nowIso_() { return new Date().toISOString(); }
+function siteUrl_() { return prop_('SITE_URL', 'https://kenken6291.github.io/solo-camp-meetup/'); }
+
+function uid_(prefix) {
+  return (prefix || '') + Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+}
+
+function randStr_(len, chars) {
+  chars = chars || 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let s = '';
+  for (let i = 0; i < len; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+  return s;
+}
+
+function pepper_() {
+  let p = props_().getProperty('PEPPER');
+  if (!p) { p = randStr_(40); props_().setProperty('PEPPER', p); }
+  return p;
+}
+
+function hash_(pw, salt) {
+  let h = salt + ':' + pw + ':' + pepper_();
+  for (let i = 0; i < 200; i++) {
+    const d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, h, Utilities.Charset.UTF_8);
+    h = d.map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
+  }
+  return h;
+}
+
+function tempPassword_() {
+  // 英大文字・小文字・数字を必ず含む10文字
+  let p;
+  do { p = randStr_(10); } while (!(/[A-Z]/.test(p) && /[a-z]/.test(p) && /[0-9]/.test(p)));
+  return p;
+}
+
+function validPassword_(pw) {
+  return typeof pw === 'string' && pw.length >= 8 && pw.length <= 64 && /[A-Za-z]/.test(pw) && /[0-9]/.test(pw);
+}
+
+function cleanText_(v, max) {
+  let s = (v === null || v === undefined) ? '' : String(v);
+  s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim();
+  if (max && s.length > max) s = s.slice(0, max);
+  return s;
+}
+
+function safeCell_(v) {
+  // 数式インジェクション対策（シート上は文字列として保存）
+  if (typeof v === 'string' && /^[=+\-@]/.test(v)) return "'" + v;
+  return v;
+}
+
+/* ========================= スプレッドシート ========================= */
+
+function ss_() {
+  let id = props_().getProperty('SPREADSHEET_ID');
+  let ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+  if (!ss) {
+    ss = SpreadsheetApp.create('solo-camp-meetup データ');
+    props_().setProperty('SPREADSHEET_ID', ss.getId());
+  }
+  return ss;
+}
+
+function sh_(name) {
+  const ss = ss_();
+  let s = ss.getSheetByName(name);
+  if (!s) {
+    s = ss.insertSheet(name);
+    s.getRange(1, 1, 1000, HEADERS[name].length).setNumberFormat('@');
+    s.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]).setFontWeight('bold');
+    s.setFrozenRows(1);
+    const def = ss.getSheetByName('シート1') || ss.getSheetByName('Sheet1');
+    if (def && ss.getSheets().length > 1) { try { ss.deleteSheet(def); } catch (e) {} }
+  }
+  return s;
+}
+
+function cellStr_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Tokyo', "yyyy-MM-dd'T'HH:mm:ss");
+  return v === null || v === undefined ? '' : String(v);
+}
+
+function readAll_(name) {
+  const s = sh_(name);
+  const last = s.getLastRow();
+  if (last < 2) return [];
+  const h = HEADERS[name];
+  const vals = s.getRange(2, 1, last - 1, h.length).getValues();
+  const rows = [];
+  vals.forEach((r, i) => {
+    if (r.every(c => c === '' || c === null)) return;
+    const o = { _row: i + 2 };
+    h.forEach((k, j) => { o[k] = cellStr_(r[j]); });
+    rows.push(o);
+  });
+  return rows;
+}
+
+function append_(name, obj) {
+  const s = sh_(name);
+  const h = HEADERS[name];
+  const row = s.getLastRow() + 1;
+  s.getRange(row, 1, 1, h.length).setNumberFormat('@')
+    .setValues([h.map(k => safeCell_(obj[k] === undefined ? '' : String(obj[k])))]);
+}
+
+function update_(name, rowNum, obj) {
+  const h = HEADERS[name];
+  sh_(name).getRange(rowNum, 1, 1, h.length)
+    .setValues([h.map(k => safeCell_(obj[k] === undefined ? '' : String(obj[k])))]);
+}
+
+function deleteRows_(name, rowNums) {
+  const s = sh_(name);
+  rowNums.sort((a, b) => b - a).forEach(r => s.deleteRow(r));
+}
+
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/* ========================= ドライブ ========================= */
+
+function folder_() {
+  let id = props_().getProperty('DRIVE_FOLDER_ID');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) {} }
+  const f = DriveApp.createFolder('solo-camp-meetup データ');
+  props_().setProperty('DRIVE_FOLDER_ID', f.getId());
+  return f;
+}
+
+function subFolder_(name) {
+  const parent = folder_();
+  const it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+
+function trashFile_(fileId) {
+  if (!fileId) return;
+  try { DriveApp.getFileById(fileId).setTrashed(true); } catch (e) {}
+}
+
+/* ========================= 認証 ========================= */
+
+function findUserBy_(key, val) {
+  val = String(val || '').toLowerCase();
+  return readAll_('Users').find(u => String(u[key] || '').toLowerCase() === val) || null;
+}
+
+function publicUser_(u) {
+  return { memberId: u.memberId, code: u.code, nickname: u.nickname, email: u.email, mustChange: truthy_(u.mustChange) };
+}
+
+function auth_(token) {
+  if (!token) return null;
+  const cache = CacheService.getScriptCache();
+  const mid = cache.get('sess_' + token);
+  if (!mid) return null;
+  const u = findUserBy_('memberId', mid);
+  if (!u || u.status === 'disabled') return null;
+  cache.put('sess_' + token, mid, SESSION_SEC); // 延長
+  return u;
+}
+
+function sendMail_(to, subject, body) {
+  MailApp.sendEmail({ to: to, subject: '【' + APP_NAME + '】' + subject, body: body, name: APP_NAME });
+}
+
+function actPing_() {
+  return { ok: true, app: APP_NAME, version: APP_VERSION };
+}
+
+function actRegister_(req) {
+  const nickname = cleanText_(req.nickname, 20);
+  const email = cleanText_(req.email, 120).toLowerCase();
+  const ag = req.agree || {};
+  if (!nickname) return { ok: false, error: 'ニックネームを入力してください' };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: 'メールアドレスの形式が正しくありません' };
+  if (!(ag.caution && ag.disclaimer && ag.selfResp && ag.parties)) {
+    return { ok: false, error: '注意書き・免責事項・自己責任・当事者間での解決のすべてに同意してください' };
+  }
+  const cache = CacheService.getScriptCache();
+  if (cache.get('reg_' + email)) return { ok: false, error: '短時間に繰り返し登録できません。1分ほど待ってからお試しください。' };
+  cache.put('reg_' + email, '1', 60);
+
+  return withLock_(() => {
+    const users = readAll_('Users');
+    if (users.some(u => u.email.toLowerCase() === email)) {
+      return { ok: false, error: 'このメールアドレスは登録済みです。「パスワードを忘れた」から仮パスワードを再発行できます。' };
+    }
+    if (users.some(u => u.nickname === nickname)) return { ok: false, error: 'このニックネームは使われています。別の名前にしてください。' };
+    let code;
+    do { code = 'SC-' + randStr_(6, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'); } while (users.some(u => u.code === code));
+    const temp = tempPassword_();
+    const salt = randStr_(16);
+    append_('Users', {
+      memberId: uid_('M'), code: code, nickname: nickname, email: email, salt: salt, hash: hash_(temp, salt),
+      mustChange: '1', failCount: '0', lockUntil: '', contacts: '[]', agreedAt: nowIso_(),
+      createdAt: nowIso_(), lastLogin: '', status: 'active'
+    });
+    sendMail_(email, '仮パスワードのお知らせ',
+      nickname + ' さん\n\n' + APP_NAME + ' へのご登録ありがとうございます。\n\n' +
+      '仮パスワード： ' + temp + '\n' +
+      'あなたの会員コード： ' + code + '\n\n' +
+      '下記からログインし、最初にパスワードを変更してください。\n' + siteUrl_() + '\n\n' +
+      '※会員コードは、家族や友人に「共有相手」として登録してもらうときに使います。\n' +
+      '※このメールに心当たりがない場合は破棄してください。');
+    return { ok: true, message: '仮パスワードをメールで送りました。メールを確認してログインしてください。' };
+  });
+}
+
+function actLogin_(req) {
+  const email = cleanText_(req.email, 120).toLowerCase();
+  const pw = String(req.password || '');
+  return withLock_(() => {
+    const u = findUserBy_('email', email);
+    if (!u) return { ok: false, error: 'メールアドレスまたはパスワードが違います' };
+    if (u.status === 'disabled') return { ok: false, error: 'このアカウントは利用停止中です' };
+    if (u.lockUntil && new Date(u.lockUntil) > new Date()) {
+      return { ok: false, error: 'ログインに' + MAX_FAIL + '回失敗したため、' + LOCK_MIN + '分間ロック中です。しばらくしてからお試しください。' };
+    }
+    if (hash_(pw, u.salt) !== u.hash) {
+      const fc = (parseInt(u.failCount, 10) || 0) + 1;
+      u.failCount = String(fc);
+      if (fc >= MAX_FAIL) { u.lockUntil = new Date(Date.now() + LOCK_MIN * 60000).toISOString(); u.failCount = '0'; }
+      update_('Users', u._row, u);
+      return { ok: false, error: fc >= MAX_FAIL ? ('ログインに' + MAX_FAIL + '回失敗したため、' + LOCK_MIN + '分間ロックしました') :
+        ('メールアドレスまたはパスワードが違います（あと' + (MAX_FAIL - fc) + '回でロック）') };
+    }
+    u.failCount = '0'; u.lockUntil = ''; u.lastLogin = nowIso_();
+    update_('Users', u._row, u);
+    const token = Utilities.getUuid() + randStr_(12);
+    CacheService.getScriptCache().put('sess_' + token, u.memberId, SESSION_SEC);
+    return { ok: true, token: token, user: publicUser_(u), version: APP_VERSION };
+  });
+}
+
+function actForgot_(req) {
+  const email = cleanText_(req.email, 120).toLowerCase();
+  const generic = { ok: true, message: '登録済みのメールアドレスであれば、仮パスワードを送信しました。メールをご確認ください。' };
+  if (!email) return { ok: false, error: 'メールアドレスを入力してください' };
+  const cache = CacheService.getScriptCache();
+  if (cache.get('fgt_' + email)) return generic;
+  cache.put('fgt_' + email, '1', 60);
+  return withLock_(() => {
+    const u = findUserBy_('email', email);
+    if (!u || u.status === 'disabled') return generic;
+    const temp = tempPassword_();
+    u.salt = randStr_(16); u.hash = hash_(temp, u.salt); u.mustChange = '1'; u.failCount = '0'; u.lockUntil = '';
+    update_('Users', u._row, u);
+    sendMail_(u.email, '仮パスワード再発行のお知らせ',
+      u.nickname + ' さん\n\n仮パスワードを再発行しました。\n\n仮パスワード： ' + temp + '\n\n' +
+      'ログイン後、新しいパスワードに変更してください。\n' + siteUrl_() + '\n\n' +
+      '※お心当たりがない場合は、このメールを破棄してください（以前のパスワードは使えなくなっています。仮パスワードでログインして変更してください）。');
+    return generic;
+  });
+}
+
+function actMe_(req, user) {
+  return { ok: true, user: publicUser_(user), version: APP_VERSION };
+}
+
+function actLogout_(req) {
+  CacheService.getScriptCache().remove('sess_' + req.token);
+  return { ok: true };
+}
+
+function actChangePassword_(req, user) {
+  const oldPw = String(req.oldPassword || '');
+  const newPw = String(req.newPassword || '');
+  if (!validPassword_(newPw)) return { ok: false, error: '新しいパスワードは8〜64文字で、英字と数字を両方含めてください' };
+  if (oldPw === newPw) return { ok: false, error: '現在と同じパスワードは使えません' };
+  return withLock_(() => {
+    const u = findUserBy_('memberId', user.memberId);
+    if (hash_(oldPw, u.salt) !== u.hash) return { ok: false, error: '現在のパスワード（仮パスワード）が違います' };
+    u.salt = randStr_(16); u.hash = hash_(newPw, u.salt); u.mustChange = '0';
+    update_('Users', u._row, u);
+    return { ok: true, user: publicUser_(u), message: 'パスワードを変更しました' };
+  });
+}
+
+/* ========================= 共有相手（家族・友人） ========================= */
+
+function contactsOf_(u) {
+  try { const a = JSON.parse(u.contacts || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+}
+
+function userMap_() {
+  const m = {};
+  readAll_('Users').forEach(u => { m[u.memberId] = u; });
+  return m;
+}
+
+function actListContacts_(req, user) {
+  const map = userMap_();
+  const list = contactsOf_(user).filter(c => map[c.memberId]).map(c => ({
+    memberId: c.memberId, label: c.label || '友人', nickname: map[c.memberId].nickname, code: map[c.memberId].code
+  }));
+  return { ok: true, contacts: list, myCode: user.code };
+}
+
+function actAddContact_(req, user) {
+  const code = cleanText_(req.code, 20).toUpperCase();
+  const label = cleanText_(req.label, 10) || '友人';
+  return withLock_(() => {
+    const target = findUserBy_('code', code);
+    if (!target) return { ok: false, error: 'その会員コードは見つかりません' };
+    if (target.memberId === user.memberId) return { ok: false, error: '自分自身は追加できません' };
+    const u = findUserBy_('memberId', user.memberId);
+    const list = contactsOf_(u);
+    if (list.some(c => c.memberId === target.memberId)) return { ok: false, error: 'すでに共有相手に登録されています' };
+    if (list.length >= 100) return { ok: false, error: '共有相手は100人までです' };
+    list.push({ memberId: target.memberId, label: label });
+    u.contacts = JSON.stringify(list);
+    update_('Users', u._row, u);
+    return { ok: true, message: target.nickname + ' さんを「' + label + '」として追加しました' };
+  });
+}
+
+function actUpdateContactLabel_(req, user) {
+  return withLock_(() => {
+    const u = findUserBy_('memberId', user.memberId);
+    const list = contactsOf_(u);
+    const c = list.find(x => x.memberId === req.memberId);
+    if (!c) return { ok: false, error: '共有相手が見つかりません' };
+    c.label = cleanText_(req.label, 10) || '友人';
+    u.contacts = JSON.stringify(list);
+    update_('Users', u._row, u);
+    return { ok: true };
+  });
+}
+
+function actRemoveContact_(req, user) {
+  return withLock_(() => {
+    const u = findUserBy_('memberId', user.memberId);
+    u.contacts = JSON.stringify(contactsOf_(u).filter(c => c.memberId !== req.memberId));
+    update_('Users', u._row, u);
+    return { ok: true, message: '共有相手から外しました（すでに共有中の集合の公開先は、共有管理で見直してください）' };
+  });
+}
+
+/* ========================= 集合（イベント） ========================= */
+
+function sharedList_(ev) {
+  try { const a = JSON.parse(ev.sharedWith || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+}
+
+function canView_(ev, user) {
+  if (ev.ownerId === user.memberId) return true;
+  return ev.visibility === 'shared' && sharedList_(ev).indexOf(user.memberId) >= 0;
+}
+
+function eventView_(ev, user, map, joins) {
+  const mine = ev.ownerId === user.memberId;
+  const js = joins.filter(j => j.eventId === ev.id && j.status !== 'cancel');
+  const going = js.filter(j => j.status === 'going').length;
+  const my = joins.find(j => j.eventId === ev.id && j.memberId === user.memberId);
+  const o = {
+    id: ev.id, ownerId: ev.ownerId, ownerName: (map[ev.ownerId] || {}).nickname || '(退会者)',
+    title: ev.title, siteName: ev.siteName, address: ev.address,
+    lat: ev.lat === '' ? null : Number(ev.lat), lng: ev.lng === '' ? null : Number(ev.lng),
+    startDate: ev.startDate, endDate: ev.endDate, meetTime: ev.meetTime, capacity: ev.capacity, fee: ev.fee,
+    style: ev.style, description: ev.description, rules: ev.rules,
+    hasPhoto: !!ev.photoFileId, hasVideo: !!ev.videoFileId, hasAudio: !!ev.audioFileId,
+    photoFileId: ev.photoFileId, videoFileId: ev.videoFileId, audioFileId: ev.audioFileId,
+    goingCount: going, maybeCount: js.length - going, myStatus: my ? my.status : '',
+    mine: mine, createdAt: ev.createdAt, updatedAt: ev.updatedAt
+  };
+  if (mine) {
+    o.visibility = ev.visibility || 'private';
+    o.sharedWith = sharedList_(ev).filter(id => map[id]).map(id => ({ memberId: id, nickname: map[id].nickname }));
+  }
+  return o;
+}
+
+function findEvent_(id) {
+  return readAll_('Events').find(e => e.id === id) || null;
+}
+
+function actListEvents_(req, user) {
+  const map = userMap_();
+  const joins = readAll_('Joins');
+  const list = readAll_('Events').filter(ev => canView_(ev, user))
+    .map(ev => eventView_(ev, user, map, joins))
+    .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
+  return { ok: true, events: list };
+}
+
+function actGetEvent_(req, user) {
+  const ev = findEvent_(req.id);
+  if (!ev) return { ok: false, error: 'この集合は見つかりません（削除された可能性があります）' };
+  if (!canView_(ev, user)) return { ok: false, code: 'FORBIDDEN', error: 'この集合は非公開、またはあなたに共有されていません。主催者に共有をお願いしてください。' };
+  const map = userMap_();
+  const joins = readAll_('Joins');
+  const view = eventView_(ev, user, map, joins);
+  view.participants = joins.filter(j => j.eventId === ev.id && j.status !== 'cancel')
+    .map(j => ({ memberId: j.memberId, nickname: (map[j.memberId] || {}).nickname || '(退会者)', status: j.status, note: j.note }));
+  view.comments = readAll_('Comments').filter(c => c.eventId === ev.id)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map(c => ({ id: c.id, memberId: c.memberId, nickname: (map[c.memberId] || {}).nickname || '(退会者)', text: c.text, createdAt: c.createdAt, mine: c.memberId === user.memberId }));
+  return { ok: true, event: view };
+}
+
+function actSaveEvent_(req, user) {
+  const e = req.event || {};
+  const title = cleanText_(e.title, 60);
+  if (!title) return { ok: false, error: 'タイトルを入力してください' };
+  if (!e.startDate) return { ok: false, error: '開始日を入力してください' };
+  const lat = e.lat === '' || e.lat === null || e.lat === undefined ? '' : Number(e.lat);
+  const lng = e.lng === '' || e.lng === null || e.lng === undefined ? '' : Number(e.lng);
+  const fields = {
+    title: title, siteName: cleanText_(e.siteName, 80), address: cleanText_(e.address, 150),
+    lat: (lat === '' || isNaN(lat)) ? '' : String(lat), lng: (lng === '' || isNaN(lng)) ? '' : String(lng),
+    startDate: cleanText_(e.startDate, 10), endDate: cleanText_(e.endDate || e.startDate, 10),
+    meetTime: cleanText_(e.meetTime, 20), capacity: cleanText_(e.capacity, 4), fee: cleanText_(e.fee, 40),
+    style: cleanText_(e.style, 30), description: cleanText_(e.description, 3000), rules: cleanText_(e.rules, 1500)
+  };
+  return withLock_(() => {
+    if (e.id) {
+      const ev = findEvent_(e.id);
+      if (!ev) return { ok: false, error: '集合が見つかりません' };
+      if (ev.ownerId !== user.memberId) return { ok: false, error: '編集できるのは主催者だけです' };
+      Object.assign(ev, fields, { updatedAt: nowIso_() });
+      update_('Events', ev._row, ev);
+      return { ok: true, id: ev.id, message: '保存しました' };
+    }
+    const id = uid_('E');
+    append_('Events', Object.assign({
+      id: id, ownerId: user.memberId, visibility: 'private', sharedWith: '[]',
+      photoFileId: '', videoFileId: '', audioFileId: '', createdAt: nowIso_(), updatedAt: nowIso_()
+    }, fields));
+    return { ok: true, id: id, message: '作成しました（公開設定は「非公開」です。共有管理から公開相手を選べます）' };
+  });
+}
+
+function actDeleteEvent_(req, user) {
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev) return { ok: false, error: '集合が見つかりません' };
+    if (ev.ownerId !== user.memberId) return { ok: false, error: '削除できるのは主催者だけです' };
+    [ev.photoFileId, ev.videoFileId, ev.audioFileId].forEach(trashFile_);
+    deleteRows_('Joins', readAll_('Joins').filter(j => j.eventId === ev.id).map(j => j._row));
+    deleteRows_('Comments', readAll_('Comments').filter(c => c.eventId === ev.id).map(c => c._row));
+    const fresh = findEvent_(req.id);
+    deleteRows_('Events', [fresh._row]);
+    return { ok: true, message: '削除しました' };
+  });
+}
+
+function actSetVisibility_(req, user) {
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev || ev.ownerId !== user.memberId) return { ok: false, error: '変更できるのは主催者だけです' };
+    ev.visibility = req.visibility === 'shared' ? 'shared' : 'private';
+    ev.updatedAt = nowIso_();
+    update_('Events', ev._row, ev);
+    return { ok: true, visibility: ev.visibility };
+  });
+}
+
+function actSetShares_(req, user) {
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev || ev.ownerId !== user.memberId) return { ok: false, error: '変更できるのは主催者だけです' };
+    const allowed = {};
+    contactsOf_(findUserBy_('memberId', user.memberId)).forEach(c => { allowed[c.memberId] = true; });
+    const current = sharedList_(ev);
+    const ids = (Array.isArray(req.memberIds) ? req.memberIds : [])
+      .filter(id => allowed[id] || current.indexOf(id) >= 0) // 共有相手に登録済みの人のみ
+      .filter((id, i, a) => a.indexOf(id) === i && id !== user.memberId);
+    ev.sharedWith = JSON.stringify(ids);
+    if (typeof req.visibility === 'string') ev.visibility = req.visibility === 'shared' ? 'shared' : 'private';
+    ev.updatedAt = nowIso_();
+    update_('Events', ev._row, ev);
+    return { ok: true, count: ids.length, visibility: ev.visibility };
+  });
+}
+
+function actMyShares_(req, user) {
+  const map = userMap_();
+  const joins = readAll_('Joins');
+  const list = readAll_('Events').filter(ev => ev.ownerId === user.memberId)
+    .map(ev => eventView_(ev, user, map, joins))
+    .sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)));
+  return { ok: true, events: list };
+}
+
+/* ========================= 参加・コメント ========================= */
+
+function actJoin_(req, user) {
+  const status = ['going', 'maybe', 'cancel'].indexOf(req.status) >= 0 ? req.status : 'going';
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev || !canView_(ev, user)) return { ok: false, error: 'この集合には参加できません' };
+    if (status === 'going' && ev.capacity) {
+      const cap = parseInt(ev.capacity, 10);
+      const going = readAll_('Joins').filter(j => j.eventId === ev.id && j.status === 'going' && j.memberId !== user.memberId).length;
+      if (cap > 0 && going >= cap) return { ok: false, error: '定員に達しています（「たぶん参加」は登録できます）' };
+    }
+    const j = readAll_('Joins').find(x => x.eventId === ev.id && x.memberId === user.memberId);
+    const note = cleanText_(req.note, 200);
+    if (j) { j.status = status; j.note = note; j.updatedAt = nowIso_(); update_('Joins', j._row, j); }
+    else append_('Joins', { eventId: ev.id, memberId: user.memberId, status: status, note: note, updatedAt: nowIso_() });
+    return { ok: true, status: status };
+  });
+}
+
+function actComment_(req, user) {
+  const text = cleanText_(req.text, 500);
+  if (!text) return { ok: false, error: 'コメントを入力してください' };
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev || !canView_(ev, user)) return { ok: false, error: 'この集合にはコメントできません' };
+    append_('Comments', { id: uid_('C'), eventId: ev.id, memberId: user.memberId, text: text, createdAt: nowIso_() });
+    return { ok: true };
+  });
+}
+
+function actDeleteComment_(req, user) {
+  return withLock_(() => {
+    const c = readAll_('Comments').find(x => x.id === req.commentId);
+    if (!c) return { ok: false, error: 'コメントが見つかりません' };
+    const ev = findEvent_(c.eventId);
+    if (c.memberId !== user.memberId && !(ev && ev.ownerId === user.memberId)) return { ok: false, error: '削除できません' };
+    deleteRows_('Comments', [c._row]);
+    return { ok: true };
+  });
+}
+
+/* ========================= ファイル（Drive） ========================= */
+
+const FILE_COL = { photo: 'photoFileId', video: 'videoFileId', audio: 'audioFileId' };
+
+function actUploadFile_(req, user) {
+  const kind = req.kind;
+  if (!FILE_COL[kind] || kind === 'audio') return { ok: false, error: '不明なファイル種別です' };
+  const mime = String(req.mimeType || '');
+  if (kind === 'photo' && !/^image\/(jpeg|png|webp|gif)$/.test(mime)) return { ok: false, error: '写真は JPEG / PNG / WebP / GIF に対応しています' };
+  if (kind === 'video' && !/^video\/(mp4|webm|quicktime)$/.test(mime)) return { ok: false, error: '動画は MP4 / WebM / MOV に対応しています' };
+  const bytes = Utilities.base64Decode(String(req.data || ''));
+  if (bytes.length > MAX_UPLOAD_BYTES[kind]) return { ok: false, error: 'ファイルが大きすぎます（上限 ' + Math.round(MAX_UPLOAD_BYTES[kind] / 1048576) + 'MB）' };
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev || ev.ownerId !== user.memberId) return { ok: false, error: 'アップロードできるのは主催者だけです' };
+    const name = cleanText_(req.name, 80) || (kind + '_' + Date.now());
+    const file = subFolder_(kind === 'photo' ? 'photos' : 'earth-studio-videos')
+      .createFile(Utilities.newBlob(bytes, mime, ev.id + '_' + name));
+    trashFile_(ev[FILE_COL[kind]]);
+    ev[FILE_COL[kind]] = file.getId();
+    ev.updatedAt = nowIso_();
+    update_('Events', ev._row, ev);
+    return { ok: true, fileId: file.getId(), message: 'ドライブに保存しました' };
+  });
+}
+
+function actRemoveFile_(req, user) {
+  if (!FILE_COL[req.kind]) return { ok: false, error: '不明なファイル種別です' };
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev || ev.ownerId !== user.memberId) return { ok: false, error: '削除できるのは主催者だけです' };
+    trashFile_(ev[FILE_COL[req.kind]]);
+    ev[FILE_COL[req.kind]] = '';
+    update_('Events', ev._row, ev);
+    return { ok: true };
+  });
+}
+
+function actGetFile_(req, user) {
+  const fileId = String(req.fileId || '');
+  if (!fileId) return { ok: false, error: 'ファイルIDがありません' };
+  const ev = readAll_('Events').find(e => e.photoFileId === fileId || e.videoFileId === fileId || e.audioFileId === fileId);
+  if (!ev || !canView_(ev, user)) return { ok: false, error: 'このファイルを表示する権限がありません' };
+  const blob = DriveApp.getFileById(fileId).getBlob();
+  return { ok: true, mimeType: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
+}
+
+/* ========================= Gemini ========================= */
+
+function apiKeys_() {
+  const keys = [];
+  ['GEMINI_API_KEY_1', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'GEMINI_API_KEY'].forEach(k => {
+    const v = props_().getProperty(k);
+    if (v && keys.indexOf(v) < 0) keys.push(v);
+  });
+  return keys;
+}
+
+const MODES = {
+  auto: { label: '自動モード', desc: 'ユーザーのニーズに適応' },
+  helium: { label: '日々の暮らしをサポート', code: 'ヘリウム' },
+  neon: { label: '詳細な分析', code: 'Neon' },
+  carbon: { label: 'コードと複雑な作業', code: 'Carbon', locked: true }
+};
+const THINKING = { low: 'low', standard: 'medium', high: 'high' };
+
+function modelFor_(mode, task) {
+  const helium = prop_('MODEL_HELIUM', 'gemini-3.8-flash');
+  const neon = prop_('MODEL_NEON', 'gemini-4-argon');
+  const carbon = prop_('MODEL_CARBON', 'gemini-4-argon');
+  if (mode === 'helium') return helium;
+  if (mode === 'neon') return neon;
+  if (mode === 'carbon') {
+    if (!truthy_(prop_('CARBON_ENABLED', 'false'))) throw new Error('「コードと複雑な作業（Carbon）」は鍵付きのため利用できません。別のモードを選んでください。');
+    return carbon;
+  }
+  // 自動：分析・相談系は Neon、文章作成系は ヘリウム
+  return (['plan', 'safety', 'free'].indexOf(task) >= 0) ? neon : helium;
+}
+
+function modelChain_(first) {
+  const fb = prop_('MODEL_FALLBACKS', 'gemini-3.8-flash,gemini-3.7-flash,gemini-2.5-flash').split(',').map(s => s.trim()).filter(Boolean);
+  return [first].concat(fb).filter((m, i, a) => a.indexOf(m) === i);
+}
+
+/**
+ * APIキー（第1→第2→第3）× モデル（指定→フォールバック）で順に試す。
+ */
+function geminiCall_(models, payload, opts) {
+  opts = opts || {};
+  const keys = apiKeys_();
+  if (!keys.length) throw new Error('Gemini APIキーが未設定です（スクリプトプロパティ GEMINI_API_KEY_1）');
+  const errors = [];
+  for (let mi = 0; mi < models.length; mi++) {
+    const model = models[mi];
+    let modelMissing = false;
+    for (let ki = 0; ki < keys.length && !modelMissing; ki++) {
+      let body = JSON.parse(JSON.stringify(payload));
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+          method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+          headers: { 'x-goog-api-key': keys[ki] }, payload: JSON.stringify(body)
+        });
+        const code = res.getResponseCode();
+        const text = res.getContentText();
+        if (code === 200) {
+          const j = JSON.parse(text);
+          return { json: j, model: model, keyIndex: ki + 1 };
+        }
+        errors.push(model + ' / キー' + (ki + 1) + ': HTTP ' + code);
+        // 思考レベル非対応モデル → 思考設定を外して再試行
+        if (code === 400 && body.generationConfig && body.generationConfig.thinkingConfig && attempt === 0) {
+          delete body.generationConfig.thinkingConfig;
+          continue;
+        }
+        if (code === 404) { modelMissing = true; break; }        // モデルが無い → 次のモデル
+        if (code === 400 && !/API key/i.test(text)) { modelMissing = true; break; } // リクエスト非対応 → 次のモデル
+        break; // 401/403/429/5xx 等 → 次のキー
+      }
+    }
+  }
+  throw new Error('Gemini を利用できませんでした（' + errors.slice(-4).join(' / ') + '）。しばらくしてからお試しください。');
+}
+
+function textOf_(j) {
+  const c = j && j.candidates && j.candidates[0];
+  if (!c || !c.content || !c.content.parts) return '';
+  return c.content.parts.filter(p => p.text && !p.thought).map(p => p.text).join('').trim();
+}
+
+const SYSTEM_PROMPT =
+  'あなたは「' + APP_NAME + '」のアシスタントです。ソロキャンパーが同じキャンプ場に集まり、' +
+  '各自ソロで設営しつつゆるく交流する「ソロキャン集合」を手伝います。日本語で、やさしく具体的に答えてください。' +
+  'キャンプ場の営業状況・料金・予約可否・規則は変わるため、必ず公式情報で確認するよう一言添えてください。' +
+  '危険な行為（禁止区域での直火、無理な天候下の行動など）は勧めないでください。';
+
+function evText_(ev) {
+  ev = ev || {};
+  return [
+    'タイトル: ' + (ev.title || ''), 'キャンプ場: ' + (ev.siteName || ''), '住所: ' + (ev.address || ''),
+    '日程: ' + (ev.startDate || '') + (ev.endDate && ev.endDate !== ev.startDate ? '〜' + ev.endDate : ''),
+    '集合時刻: ' + (ev.meetTime || ''), '定員: ' + (ev.capacity || '指定なし'), '費用: ' + (ev.fee || ''),
+    'スタイル: ' + (ev.style || ''), '説明: ' + (ev.description || ''), 'ルール: ' + (ev.rules || '')
+  ].join('\n');
+}
+
+function buildPrompt_(task, input) {
+  input = input || {};
+  const free = cleanText_(input.text, 4000);
+  switch (task) {
+    case 'plan':
+      return '次の条件で「ソロキャン集合」のプランを提案してください。\n' +
+        'エリア: ' + cleanText_(input.area, 100) + '\n時期: ' + cleanText_(input.season, 100) + '\nスタイル: ' + cleanText_(input.style, 100) +
+        '\n要望: ' + free + '\n\n出力: ①候補になりそうなキャンプ場のタイプと選び方（実名を挙げる場合は要確認と明記）②1泊2日のタイムテーブル ③ソロ同士がほどよく交流するコツ ④注意点。見出しと箇条書きで簡潔に。';
+    case 'announce':
+      return '次の集合情報から、家族や友人のソロキャンパーに送る告知文を200〜300字で書いてください。前置きや説明は不要で本文だけを出力してください。\n\n' + evText_(input.event) + (free ? '\n\n補足: ' + free : '');
+    case 'narration':
+      return '次の集合情報を紹介する、耳で聞いて分かりやすいナレーション原稿を150〜250字で書いてください。' +
+        '原稿の本文だけを出力し、「〜で読み上げてください」「ナレーション：」などの指示文・見出し・記号・絵文字は一切書かないでください。\n\n' + evText_(input.event);
+    case 'packing':
+      return 'ソロキャンプの持ち物チェックリストを作ってください。\n時期: ' + cleanText_(input.season, 100) + '\n泊数: ' + cleanText_(input.nights, 20) +
+        '\nスタイル: ' + cleanText_(input.style, 100) + '\n補足: ' + free + '\n\nカテゴリ別に「- [ ] 品名（ひとこと）」形式で。集合ならではの持ち物（共有できる物、あいさつ用の小さなおすそ分け等）も含めて。';
+    case 'safety':
+      return '次のソロキャン集合について、安全面・マナー面の注意点を、参加者に配れる形で箇条書きにしてください（天候、火の扱い、夜間、騒音、ゴミ、野生動物、トラブル時の連絡、当事者間での解決の心構え）。\n\n' + evText_(input.event) + (free ? '\n\n補足: ' + free : '');
+    default:
+      if (!free) throw new Error('相談内容を入力してください');
+      return free;
+  }
+}
+
+function actAi_(req, user) {
+  const task = String(req.task || 'free');
+  const mode = MODES[req.mode] ? req.mode : 'auto';
+  const thinking = THINKING[req.thinking] || 'low';
+  const prompt = buildPrompt_(task, req.input);
+  const payload = {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { temperature: 0.8, maxOutputTokens: 4096, thinkingConfig: { thinkingLevel: thinking } }
+  };
+  const r = geminiCall_(modelChain_(modelFor_(mode, task)), payload);
+  let text = textOf_(r.json);
+  if (!text) throw new Error('AIから回答を取得できませんでした。言い回しを変えてお試しください。');
+  if (task === 'narration') text = stripReadInstruction_(text);
+  return { ok: true, text: text, model: r.model, keyIndex: r.keyIndex, mode: mode, thinking: req.thinking || 'low' };
+}
+
+function actAiInfo_() {
+  return {
+    ok: true,
+    modes: Object.keys(MODES).map(k => ({ id: k, label: MODES[k].label, code: MODES[k].code || '', locked: k === 'carbon' && !truthy_(prop_('CARBON_ENABLED', 'false')) })),
+    keyCount: apiKeys_().length,
+    models: { helium: prop_('MODEL_HELIUM', 'gemini-3.8-flash'), neon: prop_('MODEL_NEON', 'gemini-4-argon'), carbon: prop_('MODEL_CARBON', 'gemini-4-argon'), tts: prop_('TTS_MODEL', 'gemini-3.8-flash-tts') }
+  };
+}
+
+/* ========================= Gemini TTS ========================= */
+
+/** 冒頭の「〜で読み上げてください」等の指示文を取り除く */
+function stripReadInstruction_(text) {
+  let t = String(text || '').trim();
+  const patterns = [
+    /^[「『"]?(以下|次)(の|を)?[^\n。]*?(読み上げ|朗読|ナレーション|話して|読んで)[^\n。]*?(ください|下さい|して)[。：:\s]*/,
+    /^[^\n。]{0,40}?(の声|の口調|の調子|風に|トーンで|声で|口調で)[^\n。]{0,20}?(読み上げ|読んで|話して|朗読)[^\n。]*?(ください|下さい)[。：:\s]*/,
+    /^[^\n]{0,30}?(で|に)読み上げてください[。：:\s]*/,
+    /^(ナレーション|原稿|読み上げ文|本文)\s*[：:]\s*/
+  ];
+  for (let i = 0; i < 3; i++) patterns.forEach(p => { t = t.replace(p, '').trim(); });
+  return t.replace(/^[」』"]+/, '').replace(/[*#＃_`]/g, '').trim();
+}
+
+function pcmToWav_(pcmBytes, sampleRate) {
+  const numCh = 1, bits = 16;
+  const byteRate = sampleRate * numCh * bits / 8;
+  const dataLen = pcmBytes.length;
+  const h = [];
+  const str = s => { for (let i = 0; i < s.length; i++) h.push(s.charCodeAt(i)); };
+  const u32 = v => { h.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255); };
+  const u16 = v => { h.push(v & 255, (v >> 8) & 255); };
+  str('RIFF'); u32(36 + dataLen); str('WAVE'); str('fmt '); u32(16); u16(1); u16(numCh);
+  u32(sampleRate); u32(byteRate); u16(numCh * bits / 8); u16(bits); str('data'); u32(dataLen);
+  const header = h.map(b => (b > 127 ? b - 256 : b));
+  return Utilities.newBlob(header.concat(pcmBytes), 'audio/wav', 'narration.wav');
+}
+
+function actTts_(req, user) {
+  let text = stripReadInstruction_(cleanText_(req.text, 1500));
+  if (!text) return { ok: false, error: '読み上げる文章がありません' };
+  const voice = /^[A-Za-z]{2,20}$/.test(String(req.voice || '')) ? req.voice : 'Kore';
+  // 指示文は一切入れず、本文のみを渡す（声は speechConfig で指定）
+  const payload = {
+    contents: [{ role: 'user', parts: [{ text: text }] }],
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
+  };
+  const models = [prop_('TTS_MODEL', 'gemini-3.8-flash-tts')]
+    .concat(prop_('TTS_FALLBACKS', 'gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts').split(','))
+    .map(s => s.trim()).filter((m, i, a) => m && a.indexOf(m) === i);
+  const r = geminiCall_(models, payload);
+  const parts = (((r.json.candidates || [])[0] || {}).content || {}).parts || [];
+  const audio = parts.find(p => p.inlineData && p.inlineData.data);
+  if (!audio) throw new Error('音声を生成できませんでした');
+  const mime = audio.inlineData.mimeType || '';
+  const rate = parseInt((mime.match(/rate=(\d+)/) || [])[1] || '24000', 10);
+  const pcm = Utilities.base64Decode(audio.inlineData.data);
+  const wav = /wav/.test(mime) ? Utilities.newBlob(pcm, 'audio/wav', 'narration.wav') : pcmToWav_(pcm, rate);
+
+  let savedFileId = '';
+  if (req.eventId && req.save) {
+    withLock_(() => {
+      const ev = findEvent_(req.eventId);
+      if (ev && ev.ownerId === user.memberId) {
+        wav.setName(ev.id + '_narration.wav');
+        const f = subFolder_('narrations').createFile(wav);
+        trashFile_(ev.audioFileId);
+        ev.audioFileId = f.getId(); ev.updatedAt = nowIso_();
+        update_('Events', ev._row, ev);
+        savedFileId = f.getId();
+      }
+    });
+  }
+  return { ok: true, mimeType: 'audio/wav', data: Utilities.base64Encode(wav.getBytes()), model: r.model, keyIndex: r.keyIndex, savedFileId: savedFileId };
+}
+
+/* ========================= 初期設定用（手動実行） ========================= */
+
+/** エディタから一度実行すると、シート・フォルダ作成と権限承認が済みます */
+function setup() {
+  Object.keys(HEADERS).forEach(sh_);
+  folder_();
+  pepper_();
+  Logger.log('スプレッドシート: ' + ss_().getUrl());
+  Logger.log('ドライブフォルダ: ' + folder_().getUrl());
+  Logger.log('APIキー数: ' + apiKeys_().length);
+}

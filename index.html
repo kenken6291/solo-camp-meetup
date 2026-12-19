@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ソロキャン集合</title>
+<meta name="description" content="ソロキャンパーが、家族や友人とだけ「集合」を共有できる会員制Webアプリ">
+<meta name="theme-color" content="#1f3b2d">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⛺</text></svg>">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<video id="bgVideo" class="bg-video" muted loop playsinline autoplay hidden></video>
+<div class="bg-overlay"></div>
+
+<!-- ========== ログイン・登録 ========== -->
+<section id="authScreen" class="screen auth-screen" hidden>
+  <div class="auth-card">
+    <div class="brand">
+      <div class="brand-icon">⛺</div>
+      <h1>ソロキャン集合</h1>
+      <p class="tagline">ひとりで張って、みんなで焚き火。<br>家族・友人とだけ共有できるソロキャンの集合帳</p>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-auth-tab="login">ログイン</button>
+      <button class="tab" data-auth-tab="register">新規登録</button>
+      <button class="tab" data-auth-tab="forgot">パスワードを忘れた</button>
+    </div>
+
+    <form id="loginForm" class="auth-form" data-auth-panel="login">
+      <label>メールアドレス<input type="email" name="email" autocomplete="email" required></label>
+      <label>パスワード
+        <span class="pw-wrap"><input type="password" name="password" autocomplete="current-password" required><button type="button" class="pw-toggle" aria-label="パスワードを表示">👁</button></span>
+      </label>
+      <button class="btn primary block" type="submit">ログイン</button>
+    </form>
+
+    <form id="registerForm" class="auth-form" data-auth-panel="register" hidden>
+      <label>ニックネーム（20文字まで・公開されます）<input type="text" name="nickname" maxlength="20" required></label>
+      <label>メールアドレス（仮パスワードが届きます）<input type="email" name="email" autocomplete="email" required></label>
+      <div class="consent">
+        <p class="consent-title">ご登録の前に、以下をお読みのうえチェックしてください。</p>
+        <details><summary>注意書き・免責事項を読む</summary>
+          <div class="consent-body">
+            <p><b>注意書き</b>：本サービスは、ソロキャンパーが同じキャンプ場に集まる予定を、登録会員どうしで共有するための無料コミュニティです。キャンプ場の予約・料金・規則は各自で公式情報をご確認ください。初対面の人との集合では、待ち合わせ場所・連絡手段を事前に確認し、無理のない計画を立ててください。</p>
+            <p><b>免責事項</b>：運営者は、本サービスの利用により生じた事故・けが・盗難・損害・会員間のトラブル等について、一切の責任を負いません。AI（Gemini）による提案は誤りを含む場合があります。サービスは予告なく変更・停止することがあります。</p>
+            <p><b>自己責任</b>：キャンプへの参加、天候判断、火気・刃物の扱い、移動中の安全確保は、すべて参加者ご自身の判断と責任で行ってください。</p>
+            <p><b>当事者間での問題解決</b>：会員どうしで生じたトラブル（費用の精算、約束の不履行、物品の貸し借り等）は、当事者間で話し合って解決してください。運営者は仲裁を行いません。</p>
+          </div>
+        </details>
+        <label class="check"><input type="checkbox" name="caution"> 注意書きを読み、理解しました</label>
+        <label class="check"><input type="checkbox" name="disclaimer"> 免責事項に同意します</label>
+        <label class="check"><input type="checkbox" name="selfResp"> 参加・行動は自己責任で行います</label>
+        <label class="check"><input type="checkbox" name="parties"> 会員間の問題は当事者間で解決します</label>
+      </div>
+      <button class="btn primary block" type="submit" id="registerBtn" disabled>同意して登録（仮パスワードをメール送信）</button>
+    </form>
+
+    <form id="forgotForm" class="auth-form" data-auth-panel="forgot" hidden>
+      <p class="note">登録したメールアドレスに、新しい仮パスワードを送ります。ログイン後にパスワードの変更が必要です。</p>
+      <label>メールアドレス<input type="email" name="email" autocomplete="email" required></label>
+      <button class="btn primary block" type="submit">仮パスワードを再発行</button>
+    </form>
+
+    <div class="auth-foot">
+      <button class="link-btn" data-open="helpModal">📖 使い方</button>
+      <details class="conn-settings">
+        <summary>接続設定</summary>
+        <p class="note">通常は変更不要です（config.js の GAS_URL を使います）。テスト用に一時的に別の GAS URL を使う場合だけ入力してください。</p>
+        <input type="url" id="gasOverride" placeholder="https://script.google.com/macros/s/.../exec">
+        <div class="row gap"><button type="button" class="btn small" id="saveGasOverride">保存</button><button type="button" class="btn small ghost" id="clearGasOverride">config.js に戻す</button></div>
+      </details>
+      <p class="version" id="versionLabel">v-</p>
+    </div>
+  </div>
+</section>
+
+<!-- ========== 初回パスワード変更 ========== -->
+<section id="forceChangeScreen" class="screen auth-screen" hidden>
+  <div class="auth-card">
+    <div class="brand"><div class="brand-icon">🔑</div><h1>パスワードの変更</h1>
+      <p class="tagline">仮パスワードでログインしました。<br>続けるには新しいパスワードを設定してください。</p></div>
+    <form id="forceChangeForm" class="auth-form">
+      <label>仮パスワード<span class="pw-wrap"><input type="password" name="oldPassword" autocomplete="current-password" required><button type="button" class="pw-toggle" aria-label="表示">👁</button></span></label>
+      <label>新しいパスワード（8文字以上・英字と数字を含む）<span class="pw-wrap"><input type="password" name="newPassword" autocomplete="new-password" required minlength="8"><button type="button" class="pw-toggle" aria-label="表示">👁</button></span></label>
+      <label>新しいパスワード（確認）<span class="pw-wrap"><input type="password" name="newPassword2" autocomplete="new-password" required minlength="8"><button type="button" class="pw-toggle" aria-label="表示">👁</button></span></label>
+      <button class="btn primary block" type="submit">変更して始める</button>
+      <button class="btn ghost block" type="button" data-action="logout">ログアウト</button>
+    </form>
+    <p class="version" id="versionLabel2"></p>
+  </div>
+</section>
+
+<!-- ========== メイン ========== -->
+<section id="appScreen" class="screen" hidden>
+  <header class="app-header">
+    <div class="app-title">⛺ <span>ソロキャン集合</span></div>
+    <div class="header-right">
+      <span class="who" id="whoLabel"></span>
+      <button class="icon-btn" id="menuBtn" aria-label="メニュー">☰</button>
+      <div class="menu" id="menu" hidden>
+        <button data-open="helpModal">📖 使い方</button>
+        <button data-open="aiSettingsModal">🤖 AIの設定</button>
+        <button data-open="pwModal">🔑 パスワード変更</button>
+        <button data-action="logout">🚪 ログアウト</button>
+      </div>
+    </div>
+  </header>
+
+  <nav class="main-tabs">
+    <button class="mtab active" data-tab="list">🏕️<span>集合一覧</span></button>
+    <button class="mtab" data-tab="map">🗺️<span>地図</span></button>
+    <button class="mtab" data-tab="edit">➕<span>作成</span></button>
+    <button class="mtab" data-tab="shares">🔐<span>共有管理</span></button>
+    <button class="mtab" data-tab="contacts">👪<span>共有相手</span></button>
+    <button class="mtab" data-tab="ai">🤖<span>AI</span></button>
+  </nav>
+
+  <main class="content">
+    <!-- 集合一覧 -->
+    <div class="panel" data-panel="list">
+      <div class="panel-head">
+        <h2>集合一覧</h2>
+        <div class="filters">
+          <select id="listFilter">
+            <option value="upcoming">これからの集合</option>
+            <option value="mine">自分が主催</option>
+            <option value="shared">共有された集合</option>
+            <option value="joined">参加予定</option>
+            <option value="all">すべて</option>
+          </select>
+          <button class="btn small" id="reloadList">↻ 更新</button>
+        </div>
+      </div>
+      <p class="note">表示されるのは「自分が作った集合」と「あなたに共有された集合」だけです。</p>
+      <div id="eventList" class="card-grid"></div>
+    </div>
+
+    <!-- 地図 -->
+    <div class="panel" data-panel="map" hidden>
+      <div class="panel-head"><h2>集合マップ</h2></div>
+      <div id="bigMap" class="big-map"></div>
+    </div>
+
+    <!-- 作成・編集 -->
+    <div class="panel" data-panel="edit" hidden>
+      <div class="panel-head"><h2 id="editTitle">集合を作成</h2></div>
+      <form id="eventForm" class="form-grid">
+        <input type="hidden" name="id">
+        <label class="full">タイトル *<input name="title" maxlength="60" required placeholder="例：冬の湖畔ソロキャン集合"></label>
+        <label>キャンプ場名<input name="siteName" maxlength="80"></label>
+        <label>住所・場所<span class="row"><input name="address" maxlength="150"><button type="button" class="btn small" id="geocodeBtn">地図で探す</button></span></label>
+        <label>開始日 *<input type="date" name="startDate" required></label>
+        <label>終了日<input type="date" name="endDate"></label>
+        <label>集合時刻・目安<input name="meetTime" maxlength="20" placeholder="例：13:00ごろ"></label>
+        <label>定員（空欄=なし）<input type="number" name="capacity" min="1" max="999"></label>
+        <label>費用の目安<input name="fee" maxlength="40" placeholder="例：サイト代各自 1,500円"></label>
+        <label>スタイル
+          <select name="style">
+            <option>各自ソロ設営・ゆる交流</option>
+            <option>焚き火だけ一緒に</option>
+            <option>夕食を持ち寄り</option>
+            <option>デイキャンプ（宿泊なし）</option>
+            <option>車中泊ミックス</option>
+          </select>
+        </label>
+        <label class="full">説明 <button type="button" class="mic" data-mic="description" title="音声入力">🎤</button>
+          <textarea name="description" rows="4" maxlength="3000" placeholder="どんな集合か、集合場所、連絡方法など"></textarea></label>
+        <label class="full">ルール・お願い <button type="button" class="mic" data-mic="rules" title="音声入力">🎤</button>
+          <textarea name="rules" rows="3" maxlength="1500" placeholder="例：22時以降は静かに／ゴミは各自持ち帰り"></textarea></label>
+        <div class="full">
+          <p class="label-like">場所（地図をタップしてピンを置けます）</p>
+          <div id="editMap" class="edit-map"></div>
+          <div class="row gap small-text"><span>緯度 <input name="lat" class="coord" readonly></span><span>経度 <input name="lng" class="coord" readonly></span><button type="button" class="btn small ghost" id="clearPin">ピンを外す</button></div>
+        </div>
+        <div class="full row gap wrap">
+          <button class="btn primary" type="submit">保存する</button>
+          <button class="btn ghost" type="button" id="cancelEdit">クリア</button>
+          <button class="btn" type="button" id="aiAnnounceBtn">🤖 説明文をAIで作る</button>
+        </div>
+        <p class="full note">保存直後の公開設定は <b>非公開</b> です。「共有管理」で公開相手を選ぶと、その人だけに表示されます。</p>
+      </form>
+    </div>
+
+    <!-- 共有管理 -->
+    <div class="panel" data-panel="shares" hidden>
+      <div class="panel-head"><h2>共有管理</h2><button class="btn small" id="reloadShares">↻ 更新</button></div>
+      <p class="note">自分が作った集合の公開・非公開を一覧で切り替えられます。<b>公開</b>にすると、選んだ共有相手（家族・友人）だけが見られます。新しい集合は最初 <b>非公開</b> です。</p>
+      <div id="shareList" class="share-list"></div>
+    </div>
+
+    <!-- 共有相手 -->
+    <div class="panel" data-panel="contacts" hidden>
+      <div class="panel-head"><h2>共有相手（家族・友人）</h2></div>
+      <div class="my-code-box">
+        <div>あなたの会員コード</div>
+        <div class="my-code" id="myCode">-</div>
+        <div class="row gap wrap center">
+          <button class="btn small" id="copyMyCode">コピー</button>
+          <button class="btn small line" id="lineMyCode">LINEで送る</button>
+        </div>
+        <p class="note">家族や友人にこのコードを伝えて、相手の「共有相手」に登録してもらうと、相手の集合をあなたにも共有できるようになります。</p>
+      </div>
+      <form id="addContactForm" class="row gap wrap add-contact">
+        <input name="code" placeholder="相手の会員コード（例：SC-AB12CD）" required>
+        <select name="label"><option>家族</option><option selected>友人</option><option>キャンプ仲間</option><option>その他</option></select>
+        <button class="btn primary" type="submit">追加</button>
+      </form>
+      <div id="contactList" class="contact-list"></div>
+    </div>
+
+    <!-- AI -->
+    <div class="panel" data-panel="ai" hidden>
+      <div class="panel-head"><h2>AIアシスト</h2><button class="btn small" data-open="aiSettingsModal">⚙ <span id="aiSettingSummary">自動・低</span></button></div>
+      <div class="ai-tasks">
+        <button class="chip active" data-ai-task="plan">集合プラン提案</button>
+        <button class="chip" data-ai-task="packing">持ち物リスト</button>
+        <button class="chip" data-ai-task="safety">安全・マナー</button>
+        <button class="chip" data-ai-task="free">自由に相談</button>
+      </div>
+      <form id="aiForm" class="form-grid">
+        <label data-ai-field="plan packing">エリア・時期<input name="area" placeholder="例：関東近郊／12月下旬"></label>
+        <label data-ai-field="packing">泊数<input name="nights" placeholder="例：1泊"></label>
+        <label data-ai-field="plan packing">スタイル<input name="style" placeholder="例：車でオートキャンプ、焚き火したい"></label>
+        <label data-ai-field="safety">対象の集合<select name="eventId" id="aiEventSelect"></select></label>
+        <label class="full">要望・相談内容 <button type="button" class="mic" data-mic="aiText" title="音声入力">🎤</button>
+          <textarea name="text" id="aiText" rows="4" placeholder="話しかけるように入力できます（🎤 で音声入力）"></textarea></label>
+        <div class="full row gap"><button class="btn primary" type="submit">AIに聞く</button></div>
+      </form>
+      <div id="aiResult" class="ai-result" hidden>
+        <div class="ai-meta" id="aiMeta"></div>
+        <div class="ai-text" id="aiResultText"></div>
+        <div class="row gap wrap">
+          <button class="btn small" id="aiCopy">コピー</button>
+          <button class="btn small" id="aiSpeak">🔊 読み上げ</button>
+          <button class="btn small line" id="aiLine">LINEで送る</button>
+        </div>
+        <audio id="aiAudio" controls hidden></audio>
+      </div>
+    </div>
+  </main>
+</section>
+
+<!-- ========== 集合の詳細 ========== -->
+<div class="modal" id="eventModal" hidden>
+  <div class="modal-card wide">
+    <button class="modal-close" data-close>×</button>
+    <div id="eventDetail"></div>
+  </div>
+</div>
+
+<!-- ========== 共有相手の選択 ========== -->
+<div class="modal" id="shareModal" hidden>
+  <div class="modal-card">
+    <button class="modal-close" data-close>×</button>
+    <h3>公開する相手を選ぶ</h3>
+    <p class="note" id="shareModalEvent"></p>
+    <div class="row gap wrap" id="shareGroupBtns"></div>
+    <div id="shareChecklist" class="share-checklist"></div>
+    <label class="check switch-line"><input type="checkbox" id="shareVisible"> この集合を公開する（選んだ相手だけに表示）</label>
+    <div class="row gap"><button class="btn primary" id="shareSave">保存</button><button class="btn ghost" data-close>キャンセル</button></div>
+    <p class="note">相手が一覧にいない場合は「共有相手」タブで会員コードを登録してください。</p>
+  </div>
+</div>
+
+<!-- ========== パスワード変更 ========== -->
+<div class="modal" id="pwModal" hidden>
+  <div class="modal-card">
+    <button class="modal-close" data-close>×</button>
+    <h3>パスワード変更</h3>
+    <form id="pwForm" class="auth-form">
+      <label>現在のパスワード<span class="pw-wrap"><input type="password" name="oldPassword" autocomplete="current-password" required><button type="button" class="pw-toggle">👁</button></span></label>
+      <label>新しいパスワード（8文字以上・英字と数字）<span class="pw-wrap"><input type="password" name="newPassword" autocomplete="new-password" required minlength="8"><button type="button" class="pw-toggle">👁</button></span></label>
+      <label>新しいパスワード（確認）<span class="pw-wrap"><input type="password" name="newPassword2" autocomplete="new-password" required minlength="8"><button type="button" class="pw-toggle">👁</button></span></label>
+      <button class="btn primary block" type="submit">変更する</button>
+    </form>
+  </div>
+</div>
+
+<!-- ========== AI 設定 ========== -->
+<div class="modal" id="aiSettingsModal" hidden>
+  <div class="modal-card">
+    <button class="modal-close" data-close>×</button>
+    <h3>AI（Gemini）の設定</h3>
+    <p class="label-like">モード</p>
+    <div class="mode-list" id="modeList">
+      <label class="mode-item"><input type="radio" name="aiMode" value="auto"><span><b>自動モード</b><small>ユーザーのニーズに適応</small></span></label>
+      <label class="mode-item"><input type="radio" name="aiMode" value="helium"><span><b>日々の暮らしをサポート <em class="new">New</em></b><small>ヘリウム</small></span></label>
+      <label class="mode-item"><input type="radio" name="aiMode" value="neon"><span><b>詳細な分析</b><small>Neon</small></span></label>
+      <label class="mode-item locked"><input type="radio" name="aiMode" value="carbon"><span><b>コードと複雑な作業 🔒</b><small>Carbon</small></span></label>
+    </div>
+    <p class="label-like">思考レベル</p>
+    <div class="mode-list">
+      <label class="mode-item"><input type="radio" name="aiThinking" value="low"><span><b>低</b><small>高速かつ効率的</small></span></label>
+      <label class="mode-item"><input type="radio" name="aiThinking" value="standard"><span><b>標準</b><small>バランスを取って詳しく</small></span></label>
+      <label class="mode-item"><input type="radio" name="aiThinking" value="high"><span><b>高</b><small>徹底的に詳しく</small></span></label>
+    </div>
+    <p class="label-like">読み上げの声</p>
+    <select id="ttsVoice"></select>
+    <p class="note" id="aiInfoNote">APIキーは第1→第2→第3優先の順に自動で切り替わります。</p>
+    <button class="btn primary block" data-close>閉じる</button>
+  </div>
+</div>
+
+<!-- ========== 使い方 ========== -->
+<div class="modal" id="helpModal" hidden>
+  <div class="modal-card wide help">
+    <button class="modal-close" data-close>×</button>
+    <h3>📖 ソロキャン集合の使い方</h3>
+    <ol class="help-steps">
+      <li><b>会員登録</b>：「新規登録」でニックネームとメールを入力し、4つの同意にチェック。メールに届く<b>仮パスワード</b>でログインすると、最初に<b>新しいパスワードへの変更</b>を求められます。パスワード欄の 👁 で表示／非表示を切り替えられます。</li>
+      <li><b>パスワードを忘れたら</b>：「パスワードを忘れた」から仮パスワードを再発行できます。変更はメニュー ☰ →「パスワード変更」。</li>
+      <li><b>共有相手を登録</b>：「共有相手」タブに表示される<b>会員コード</b>を家族・友人と交換し、相手のコードを「家族」「友人」などのラベルで追加します。</li>
+      <li><b>集合を作る</b>：「作成」でキャンプ場・日程などを入力し、地図をタップして場所のピンを置きます。🎤 で音声入力もできます（話の途中で間が空いても聞き取りを続けます。止めるときはもう一度 🎤）。</li>
+      <li><b>公開する</b>：作成した集合は<b>最初は非公開</b>です。「共有管理」でスイッチを公開にし、「相手を選ぶ」で見せたい人にチェック。グループ（家族・友人）ごとにまとめて選べます。いつでも非公開に戻せます。</li>
+      <li><b>LINEで知らせる</b>：集合の詳細や共有管理の「LINEで送る」で、リンク付きのメッセージをLINEに送れます。リンクを開いた人は、ログインして共有相手に含まれていれば内容を見られます。</li>
+      <li><b>参加・コメント</b>：共有された集合では「参加する／たぶん参加」を選び、ひとことボードで連絡し合えます。</li>
+      <li><b>AIアシスト</b>：Gemini がプラン提案・持ち物リスト・安全とマナーの注意点・告知文づくりを手伝います。☰ →「AIの設定」でモード（自動／暮らし／詳細な分析）と思考レベル（低・標準・高）を選べます。🔊 で Gemini の音声で読み上げます。</li>
+      <li><b>Google Earth Studio</b>：集合の詳細から、場所の <b>KML</b> をダウンロードして Earth Studio に読み込み、空撮風の動画を作れます。書き出した MP4（20MBまで）をアップロードすると、集合ページで再生できます（Google ドライブに保存）。</li>
+    </ol>
+    <p class="note">⚠ キャンプ場の予約・規則は公式情報で確認し、参加は自己責任でお願いします。会員間のトラブルは当事者間で解決してください。</p>
+    <button class="btn primary block" data-close>閉じる</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<div id="loading" class="loading" hidden><div class="spinner"></div><p id="loadingText">通信中…</p></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
