@@ -402,6 +402,9 @@
       } catch (e) { toast('貼り付けできませんでした。入力欄に長押し（右クリック）で貼り付けてください', true); }
     });
     $('#aiAnnounceBtn').addEventListener('click', aiAnnounceFromForm);
+    $('#formMediaInput').addEventListener('change', e => { addPendingFiles(e.target.files); e.target.value = ''; });
+    $('#formYtAdd').addEventListener('click', addPendingYoutube);
+    $('#formYtInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addPendingYoutube(); } });
 
     // 共有相手
     $('#addContactForm').addEventListener('submit', e => {
@@ -626,11 +629,170 @@
     toast('場所を登録しました' + (nameHint ? '：' + nameHint : '') + '（ピンはドラッグで微調整できます）');
   }
 
+  /* ================= アルバム（写真・動画・YouTube） ================= */
+  const VIDEO_MAX = 20 * 1024 * 1024;
+  let pendingMedia = [];
+
+  function youtubeIdOf(u) {
+    const s = String(u || '').trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+    const m = s.match(/^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/|v\/)?([A-Za-z0-9_-]{11})(?:[?&#\/].*)?$/i);
+    return m ? m[1] : '';
+  }
+
+  function videoMime(file) {
+    if (/^video\/(mp4|webm|quicktime)$/.test(file.type)) return file.type;
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    return { mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' }[ext] || '';
+  }
+
+  // ファイルを登録用の項目に振り分け（不適切なものは除外して理由を返す）
+  function classifyFiles(fileList) {
+    const items = [], errors = [];
+    Array.from(fileList || []).forEach(file => {
+      if (/^image\//.test(file.type)) items.push({ type: 'photo', file, label: file.name });
+      else if (/^video\//.test(file.type) || /\.(mp4|m4v|webm|mov)$/i.test(file.name)) {
+        if (!videoMime(file)) errors.push(`${file.name}：この動画形式は未対応です（MP4 / WebM / MOV）`);
+        else if (file.size > VIDEO_MAX) errors.push(`${file.name}：20MBを超えています（YouTube にアップしてリンク登録がおすすめ）`);
+        else items.push({ type: 'video', file, label: file.name });
+      } else errors.push(`${file.name}：写真・動画ではありません`);
+    });
+    if (errors.length) toast(errors.join(' ／ '), true);
+    return items;
+  }
+
+  function addPendingFiles(files) {
+    pendingMedia = pendingMedia.concat(classifyFiles(files));
+    renderPendingMedia();
+  }
+
+  function addPendingYoutube() {
+    const inp = $('#formYtInput');
+    const yid = youtubeIdOf(inp.value);
+    if (!yid) { toast('YouTube の動画リンクを貼り付けてください（youtube.com / youtu.be）', true); return; }
+    pendingMedia.push({ type: 'youtube', url: 'https://youtu.be/' + yid, label: 'YouTube ' + yid });
+    inp.value = '';
+    renderPendingMedia();
+  }
+
+  function renderPendingMedia() {
+    const box = $('#formMediaList');
+    if (!box) return;
+    const icon = { photo: '📷', video: '🎬', youtube: '▶' };
+    box.innerHTML = pendingMedia.map((p, i) =>
+      `<span class="pending-item">${icon[p.type]} <span>${esc(p.label)}</span><button type="button" data-rm-pending="${i}" title="外す">×</button></span>`).join('');
+    $$('[data-rm-pending]', box).forEach(b => b.addEventListener('click', () => {
+      pendingMedia.splice(Number(b.dataset.rmPending), 1); renderPendingMedia();
+    }));
+  }
+
+  // 1件ずつ順番にアップロード（失敗しても残りは続ける）
+  async function uploadMediaItems(eventId, items) {
+    let ok = 0, ng = 0, lastError = '';
+    loading(true, '登録の準備中…');
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const text = `登録中… ${i + 1} / ${items.length}` + (it.type === 'video' ? '（動画は少し時間がかかります）' : '');
+        $('#loadingText').textContent = text;
+        try {
+          const payload = { id: eventId, type: it.type, caption: it.caption || '' };
+          if (it.type === 'youtube') payload.url = it.url;
+          else if (it.type === 'photo') {
+            payload.data = await resizeImage(it.file);
+            payload.mimeType = 'image/jpeg';
+            payload.name = it.file.name.replace(/\.[^.]+$/, '') + '.jpg';
+          } else {
+            payload.data = await fileToBase64(it.file);
+            payload.mimeType = videoMime(it.file);
+            payload.name = it.file.name;
+          }
+          await api('addMedia', payload, { text });
+          ok++;
+        } catch (e) { ng++; lastError = e.message || String(e); }
+      }
+    } finally { loading(false); }
+    return { ok, ng, lastError };
+  }
+
+  function renderAlbum(ev) {
+    const box = $('#albumBox');
+    if (!box) return;
+    const media = ev.media || [];
+    box.innerHTML = media.length ? `<div class="album-grid">${media.map(m => `
+      <div class="album-item" data-media="${esc(m.id)}">
+        ${m.type === 'youtube'
+          ? `<img loading="lazy" src="https://i.ytimg.com/vi/${esc(m.youtubeId)}/hqdefault.jpg" alt="YouTube"><div class="play">▶</div><span class="kind">YouTube</span>`
+          : m.type === 'video' ? `<div class="ph">🎬<br>タップで再生</div><span class="kind">動画</span>`
+          : `<div class="ph">読み込み中…</div>`}
+        ${m.caption || m.nickname ? `<div class="cap">${esc(m.caption ? m.caption + '／' : '')}${esc(m.nickname)}</div>` : ''}
+        ${m.canDelete ? `<button class="del" data-del-media="${esc(m.id)}" title="削除">×</button>` : ''}
+      </div>`).join('')}</div>` : '<p class="note">まだ写真・動画はありません</p>';
+
+    const photos = media.filter(m => m.type === 'photo');
+    media.forEach(m => {
+      const el = box.querySelector(`[data-media="${m.id}"]`);
+      if (!el) return;
+      if (m.type === 'photo') {
+        fileUrl(m.fileId).then(u => { el.querySelector('.ph') && el.querySelector('.ph').remove(); el.insertAdjacentHTML('afterbegin', `<img src="${u}" alt="写真">`); })
+          .catch(() => { const ph = el.querySelector('.ph'); if (ph) ph.textContent = '読み込めませんでした'; });
+        el.addEventListener('click', e => { if (!e.target.closest('.del')) openLightbox(photos, photos.indexOf(m)); });
+      } else if (m.type === 'video') {
+        el.addEventListener('click', e => {
+          if (e.target.closest('.del') || el.classList.contains('wide')) return;
+          el.classList.add('wide');
+          el.querySelector('.ph').textContent = '動画を読み込み中…';
+          fileUrl(m.fileId).then(u => { el.querySelector('.ph') && el.querySelector('.ph').remove(); el.insertAdjacentHTML('afterbegin', `<video controls playsinline autoplay src="${u}"></video>`); })
+            .catch(() => { const ph = el.querySelector('.ph'); if (ph) ph.textContent = '動画を読み込めませんでした'; });
+        });
+      } else {
+        el.addEventListener('click', e => {
+          if (e.target.closest('.del') || el.classList.contains('wide')) return;
+          el.classList.add('wide');
+          el.querySelector('img').remove(); el.querySelector('.play').remove();
+          el.insertAdjacentHTML('afterbegin', `<iframe src="https://www.youtube-nocookie.com/embed/${esc(m.youtubeId)}?autoplay=1&rel=0" title="YouTube" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`);
+        });
+      }
+    });
+    $$('[data-del-media]', box).forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      if (!confirm('この写真・動画を削除しますか？（元に戻せません）')) return;
+      run(async () => { await api('removeMedia', { mediaId: b.dataset.delMedia }); toast('削除しました'); refreshDetail(ev.id); });
+    }));
+  }
+
+  function openLightbox(list, idx) {
+    if (!list.length) return;
+    const lb = document.createElement('div');
+    lb.className = 'lightbox';
+    lb.innerHTML = `<button class="lb-close" title="閉じる">×</button>
+      ${list.length > 1 ? '<button class="lb-nav lb-prev">‹</button><button class="lb-nav lb-next">›</button>' : ''}
+      <img alt="写真"><p></p>`;
+    document.body.appendChild(lb);
+    const show = () => {
+      const m = list[idx];
+      lb.querySelector('p').textContent = `${m.caption ? m.caption + '　' : ''}（${m.nickname}）　${idx + 1} / ${list.length}`;
+      fileUrl(m.fileId).then(u => { lb.querySelector('img').src = u; }).catch(() => {});
+    };
+    const close = () => { lb.remove(); document.removeEventListener('keydown', onKey); };
+    const move = d => { idx = (idx + d + list.length) % list.length; show(); };
+    const onKey = e => { if (e.key === 'Escape') close(); else if (e.key === 'ArrowLeft') move(-1); else if (e.key === 'ArrowRight') move(1); };
+    lb.addEventListener('click', e => {
+      if (e.target.closest('.lb-prev')) move(-1);
+      else if (e.target.closest('.lb-next')) move(1);
+      else if (e.target.closest('.lb-close') || e.target === lb) close();
+    });
+    document.addEventListener('keydown', onKey);
+    show();
+  }
+
   /* ================= 作成・編集 ================= */
   function resetEventForm() {
     const f = $('#eventForm');
     f.reset(); f.id.value = '';
     setEditPin(null);
+    pendingMedia = []; renderPendingMedia();
+    $('#formYtInput').value = ''; $('#formMediaCaption').value = '';
     $('#editTitle').textContent = '集合を作成';
   }
 
@@ -655,6 +817,12 @@
     run(async () => {
       const r = await api('saveEvent', { event }, { text: '保存中…' });
       toast(r.message);
+      if (pendingMedia.length) {
+        const caption = $('#formMediaCaption').value.trim();
+        const items = pendingMedia.map(p => Object.assign({ caption: p.caption || caption }, p));
+        const res = await uploadMediaItems(r.id, items);
+        toast(`写真・動画・YouTube を ${res.ok} 件登録しました` + (res.ng ? `（${res.ng} 件は失敗：${res.lastError}）` : ''), !!res.ng);
+      }
       resetEventForm();
       await loadEvents();
       switchTab('list');
@@ -711,6 +879,18 @@
       <div id="detailPhoto"></div>
       ${ev.description ? `<div class="desc">${esc(ev.description)}</div>` : ''}
       ${ev.rules ? `<div class="section"><h4>📋 ルール・お願い</h4><div class="desc">${esc(ev.rules)}</div></div>` : ''}
+      <div class="section"><h4>📸 アルバム（写真・動画・YouTube）<span class="small-text"> ${(ev.media || []).length} / ${ev.mediaMax || 60}</span></h4>
+        <div id="albumBox"></div>
+        <div class="album-add">
+          <label class="btn small">📷🎬 写真・動画を追加<input type="file" id="albumFileInput" accept="image/*,video/mp4,video/webm,video/quicktime" multiple hidden></label>
+          <div class="row gap">
+            <input id="albumYtInput" class="maplink-input" placeholder="YouTube のリンク（https://youtu.be/…）" autocomplete="off">
+            <button type="button" class="btn small" id="albumYtAdd">▶ 登録</button>
+          </div>
+          <input id="albumCaption" maxlength="100" placeholder="ひとこと（任意）">
+          <p class="small-text note">動画は1本20MBまで。長い動画は YouTube のリンクで登録できます。</p>
+        </div>
+      </div>
       ${hasLoc ? `<div class="section"><h4>🗺️ 場所</h4><div id="detailMap" class="detail-map"></div>
         <div class="row gap wrap" style="margin-top:6px">
           <a class="btn small" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${ev.lat},${ev.lng}">Googleマップで開く</a>
@@ -797,6 +977,31 @@
     const vs = $('#detailVoice');
     vs.innerHTML = (C.TTS_VOICES || [{ id: 'Kore', label: 'Kore' }]).map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join('');
     vs.value = state.ai.voice;
+
+    // アルバム
+    renderAlbum(ev);
+    $('#albumFileInput').addEventListener('change', e => {
+      const items = classifyFiles(e.target.files);
+      e.target.value = '';
+      if (!items.length) return;
+      const caption = $('#albumCaption').value.trim();
+      run(async () => {
+        const res = await uploadMediaItems(ev.id, items.map(it => Object.assign({ caption }, it)));
+        toast(`${res.ok} 件登録しました` + (res.ng ? `（${res.ng} 件は失敗：${res.lastError}）` : ''), !!res.ng);
+        refreshDetail(ev.id);
+      });
+    });
+    const addYt = () => {
+      const yid = youtubeIdOf($('#albumYtInput').value);
+      if (!yid) { toast('YouTube の動画リンクを貼り付けてください（youtube.com / youtu.be）', true); return; }
+      run(async () => {
+        await api('addMedia', { id: ev.id, type: 'youtube', url: 'https://youtu.be/' + yid, caption: $('#albumCaption').value.trim() }, { text: '登録中…' });
+        toast('YouTube を登録しました');
+        refreshDetail(ev.id);
+      });
+    };
+    $('#albumYtAdd').addEventListener('click', addYt);
+    $('#albumYtInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addYt(); } });
 
     // イベント
     $$('[data-join]', box).forEach(b => b.addEventListener('click', () => run(async () => {

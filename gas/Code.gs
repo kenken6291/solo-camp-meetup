@@ -21,12 +21,13 @@
  * ※ コードを変更したら「デプロイ → デプロイを管理 → 編集 → バージョン：新バージョン」で再デプロイしてください。
  */
 
-const APP_VERSION = '2.0.2';
+const APP_VERSION = '2.1.0';
 const APP_NAME = 'ソロキャン集合';
 const SESSION_SEC = 21600; // 6時間
 const MAX_FAIL = 5;
 const LOCK_MIN = 15;
 const MAX_UPLOAD_BYTES = { photo: 8 * 1024 * 1024, video: 20 * 1024 * 1024 };
+const MAX_MEDIA_PER_EVENT = 60; // 1つの集合に登録できる写真・動画・YouTubeの合計
 
 const HEADERS = {
   Users: ['memberId', 'code', 'nickname', 'email', 'salt', 'hash', 'mustChange', 'failCount', 'lockUntil',
@@ -35,7 +36,8 @@ const HEADERS = {
     'capacity', 'fee', 'style', 'description', 'rules', 'visibility', 'sharedWith',
     'photoFileId', 'videoFileId', 'audioFileId', 'createdAt', 'updatedAt'],
   Joins: ['eventId', 'memberId', 'status', 'note', 'updatedAt'],
-  Comments: ['id', 'eventId', 'memberId', 'text', 'createdAt']
+  Comments: ['id', 'eventId', 'memberId', 'text', 'createdAt'],
+  Media: ['id', 'eventId', 'memberId', 'type', 'fileId', 'youtubeId', 'mimeType', 'caption', 'createdAt']
 };
 
 /* ========================= エントリポイント ========================= */
@@ -66,6 +68,7 @@ function doPost(e) {
       setVisibility: actSetVisibility_, setShares: actSetShares_, myShares: actMyShares_,
       join: actJoin_, comment: actComment_, deleteComment: actDeleteComment_,
       uploadFile: actUploadFile_, getFile: actGetFile_, removeFile: actRemoveFile_,
+      addMedia: actAddMedia_, removeMedia: actRemoveMedia_,
       ai: actAi_, tts: actTts_, aiInfo: actAiInfo_,
       resolveMapLink: actResolveMapLink_
     };
@@ -515,6 +518,14 @@ function actGetEvent_(req, user) {
   view.comments = readAll_('Comments').filter(c => c.eventId === ev.id)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .map(c => ({ id: c.id, memberId: c.memberId, nickname: (map[c.memberId] || {}).nickname || '(退会者)', text: c.text, createdAt: c.createdAt, mine: c.memberId === user.memberId }));
+  view.media = readAll_('Media').filter(m => m.eventId === ev.id)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map(m => ({
+      id: m.id, type: m.type, fileId: m.fileId, youtubeId: m.youtubeId, mimeType: m.mimeType, caption: m.caption,
+      nickname: (map[m.memberId] || {}).nickname || '(退会者)', createdAt: m.createdAt,
+      canDelete: m.memberId === user.memberId || ev.ownerId === user.memberId
+    }));
+  view.mediaMax = MAX_MEDIA_PER_EVENT;
   return { ok: true, event: view };
 }
 
@@ -558,6 +569,9 @@ function actDeleteEvent_(req, user) {
     [ev.photoFileId, ev.videoFileId, ev.audioFileId].forEach(trashFile_);
     deleteRows_('Joins', readAll_('Joins').filter(j => j.eventId === ev.id).map(j => j._row));
     deleteRows_('Comments', readAll_('Comments').filter(c => c.eventId === ev.id).map(c => c._row));
+    const media = readAll_('Media').filter(m => m.eventId === ev.id);
+    media.forEach(m => trashFile_(m.fileId));
+    deleteRows_('Media', media.map(m => m._row));
     const fresh = findEvent_(req.id);
     deleteRows_('Events', [fresh._row]);
     return { ok: true, message: '削除しました' };
@@ -685,10 +699,72 @@ function actRemoveFile_(req, user) {
 function actGetFile_(req, user) {
   const fileId = String(req.fileId || '');
   if (!fileId) return { ok: false, error: 'ファイルIDがありません' };
-  const ev = readAll_('Events').find(e => e.photoFileId === fileId || e.videoFileId === fileId || e.audioFileId === fileId);
+  let ev = readAll_('Events').find(e => e.photoFileId === fileId || e.videoFileId === fileId || e.audioFileId === fileId);
+  if (!ev) {
+    const m = readAll_('Media').find(x => x.fileId === fileId);
+    if (m) ev = findEvent_(m.eventId);
+  }
   if (!ev || !canView_(ev, user)) return { ok: false, error: 'このファイルを表示する権限がありません' };
   const blob = DriveApp.getFileById(fileId).getBlob();
   return { ok: true, mimeType: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) };
+}
+
+/* ========================= アルバム（写真・動画・YouTube） ========================= */
+
+function youtubeId_(u) {
+  const s = String(u || '').trim();
+  if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+  const m = s.match(/^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be)\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/|v\/)?([A-Za-z0-9_-]{11})(?:[?&#\/].*)?$/i);
+  return m ? m[1] : '';
+}
+
+// 誰でも追加できるのは「その集合を見られる人」（主催者と公開相手）だけ
+function actAddMedia_(req, user) {
+  const type = String(req.type || '');
+  if (['photo', 'video', 'youtube'].indexOf(type) < 0) return { ok: false, error: '不明な種類です' };
+  const ev0 = findEvent_(req.id);
+  if (!ev0 || !canView_(ev0, user)) return { ok: false, error: 'この集合には登録できません' };
+  if (readAll_('Media').filter(m => m.eventId === ev0.id).length >= MAX_MEDIA_PER_EVENT) {
+    return { ok: false, error: '1つの集合に登録できるのは ' + MAX_MEDIA_PER_EVENT + ' 件までです' };
+  }
+  const caption = cleanText_(req.caption, 100);
+  const item = { id: uid_('M'), eventId: ev0.id, memberId: user.memberId, type: type,
+    fileId: '', youtubeId: '', mimeType: '', caption: caption, createdAt: nowIso_() };
+
+  if (type === 'youtube') {
+    const yid = youtubeId_(req.url);
+    if (!yid) return { ok: false, error: 'YouTube の動画リンクを貼り付けてください（youtube.com / youtu.be）' };
+    item.youtubeId = yid;
+  } else {
+    const mime = String(req.mimeType || '');
+    if (type === 'photo' && !/^image\/(jpeg|png|webp|gif)$/.test(mime)) return { ok: false, error: '写真は JPEG / PNG / WebP / GIF に対応しています' };
+    if (type === 'video' && !/^video\/(mp4|webm|quicktime)$/.test(mime)) return { ok: false, error: '動画は MP4 / WebM / MOV に対応しています' };
+    const bytes = Utilities.base64Decode(String(req.data || ''));
+    if (!bytes.length) return { ok: false, error: 'ファイルが空です' };
+    if (bytes.length > MAX_UPLOAD_BYTES[type]) return { ok: false, error: 'ファイルが大きすぎます（上限 ' + Math.round(MAX_UPLOAD_BYTES[type] / 1048576) + 'MB）。長い動画は YouTube に上げてリンクを登録してください' };
+    const name = cleanText_(req.name, 80) || (type + '_' + Date.now());
+    const file = subFolder_('album').createFile(Utilities.newBlob(bytes, mime, ev0.id + '_' + item.id + '_' + name));
+    item.fileId = file.getId();
+    item.mimeType = mime;
+  }
+  return withLock_(() => {
+    const ev = findEvent_(req.id);
+    if (!ev) { trashFile_(item.fileId); return { ok: false, error: '集合が見つかりません' }; }
+    append_('Media', item);
+    return { ok: true, id: item.id, message: '登録しました' };
+  });
+}
+
+function actRemoveMedia_(req, user) {
+  return withLock_(() => {
+    const m = readAll_('Media').find(x => x.id === req.mediaId);
+    if (!m) return { ok: false, error: '見つかりません（すでに削除されています）' };
+    const ev = findEvent_(m.eventId);
+    if (m.memberId !== user.memberId && !(ev && ev.ownerId === user.memberId)) return { ok: false, error: '削除できるのは登録した人か主催者だけです' };
+    trashFile_(m.fileId);
+    deleteRows_('Media', [m._row]);
+    return { ok: true };
+  });
 }
 
 /* ========================= Gemini ========================= */

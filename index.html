@@ -184,6 +184,19 @@
           <div id="editMap" class="edit-map"></div>
           <div class="row gap small-text"><span>緯度 <input name="lat" class="coord" readonly></span><span>経度 <input name="lng" class="coord" readonly></span><button type="button" class="btn small ghost" id="clearPin">ピンを外す</button></div>
         </div>
+        <div class="full">
+          <p class="label-like">📸 写真・動画・YouTube <span class="small-text">（保存するときに一緒に登録されます）</span></p>
+          <div class="album-add">
+            <label class="btn small">📷🎬 写真・動画を選ぶ<input type="file" id="formMediaInput" accept="image/*,video/mp4,video/webm,video/quicktime" multiple hidden></label>
+            <div class="row gap">
+              <input id="formYtInput" class="maplink-input" placeholder="YouTube のリンク（https://youtu.be/…）" autocomplete="off">
+              <button type="button" class="btn small" id="formYtAdd">▶ 追加</button>
+            </div>
+            <input id="formMediaCaption" maxlength="100" placeholder="ひとこと（任意・まとめて付きます）">
+            <p class="small-text note">写真は自動で縮小します。動画は1本20MBまで（長い動画は YouTube にアップしてリンクを登録してください）。</p>
+          </div>
+          <div id="formMediaList" class="pending-list"></div>
+        </div>
         <div class="full row gap wrap">
           <button class="btn primary" type="submit">保存する</button>
           <button class="btn ghost" type="button" id="cancelEdit">クリア</button>
@@ -327,6 +340,7 @@
       <li><b>LINEで知らせる</b>：集合の詳細や共有管理の「LINEで送る」で、リンク付きのメッセージをLINEに送れます。リンクを開いた人は、ログインして共有相手に含まれていれば内容を見られます。</li>
       <li><b>参加・コメント</b>：共有された集合では「参加する／たぶん参加」を選び、ひとことボードで連絡し合えます。</li>
       <li><b>AIアシスト</b>：Gemini がプラン提案・持ち物リスト・安全とマナーの注意点・告知文づくりを手伝います。☰ →「AIの設定」でモード（自動／暮らし／詳細な分析）と思考レベル（低・標準・高）を選べます。🔊 で Gemini の音声で読み上げます。</li>
+      <li><b>写真・動画・YouTube</b>：「作成」画面の「📸 写真・動画・YouTube」か、集合の詳細の「アルバム」から登録できます。写真・動画は複数まとめて選べ、YouTube はリンクを貼るだけ。公開相手も追加でき、削除は登録した本人か主催者ができます（Google ドライブに保存）。</li>
       <li><b>Google Earth Studio</b>：集合の詳細から、場所の <b>KML</b> をダウンロードして Earth Studio に読み込み、空撮風の動画を作れます。書き出した MP4（20MBまで）をアップロードすると、集合ページで再生できます（Google ドライブに保存）。</li>
     </ol>
     <p class="note">⚠ キャンプ場の予約・規則は公式情報で確認し、参加は自己責任でお願いします。会員間のトラブルは当事者間で解決してください。</p>
