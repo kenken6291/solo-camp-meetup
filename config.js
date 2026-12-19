@@ -4,7 +4,7 @@
  */
 window.APP_CONFIG = {
   APP_NAME: 'ソロキャン集合',
-  VERSION: '2.3.0',
+  VERSION: '2.4.0',
 
   // ★ GAS ウェブアプリ URL（デプロイ → ウェブアプリ → URL）
   GAS_URL: 'https://script.google.com/macros/s/AKfycbzD85h4lvlg6D0OJOBfNVY66BvE0TaEsVXv2qX16bgCwc4ownyJYcdveT1_xwphPE1X/exec',

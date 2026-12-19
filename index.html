@@ -158,8 +158,10 @@
         <label>キャンプ場名<input name="siteName" maxlength="80"></label>
         <label>住所・場所<span class="row"><input name="address" maxlength="150"><button type="button" class="btn small" id="geocodeBtn">地図で探す</button></span></label>
         <label>開始日 *<input type="date" name="startDate" required></label>
+        <label>開始時間<input type="time" name="startTime" step="300"></label>
         <label>終了日<input type="date" name="endDate"></label>
-        <label>集合時刻・目安<input name="meetTime" maxlength="20" placeholder="例：13:00ごろ"></label>
+        <label>終了時間<input type="time" name="endTime" step="300"></label>
+        <label>集合の目安・メモ<input name="meetTime" maxlength="20" placeholder="例：13時ごろから順次"></label>
         <label>定員（空欄=なし）<input type="number" name="capacity" min="1" max="999"></label>
         <label>費用の目安<input name="fee" maxlength="40" placeholder="例：サイト代各自 1,500円"></label>
         <label>スタイル

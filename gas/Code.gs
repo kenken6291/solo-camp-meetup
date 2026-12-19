@@ -21,7 +21,7 @@
  * ※ コードを変更したら「デプロイ → デプロイを管理 → 編集 → バージョン：新バージョン」で再デプロイしてください。
  */
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const APP_NAME = 'ソロキャン集合';
 const SESSION_SEC = 21600; // 6時間
 const MAX_FAIL = 5;
@@ -34,7 +34,7 @@ const HEADERS = {
     'contacts', 'agreedAt', 'createdAt', 'lastLogin', 'status'],
   Events: ['id', 'ownerId', 'title', 'siteName', 'address', 'lat', 'lng', 'startDate', 'endDate', 'meetTime',
     'capacity', 'fee', 'style', 'description', 'rules', 'visibility', 'sharedWith',
-    'photoFileId', 'videoFileId', 'audioFileId', 'createdAt', 'updatedAt'],
+    'photoFileId', 'videoFileId', 'audioFileId', 'createdAt', 'updatedAt', 'startTime', 'endTime'],
   Joins: ['eventId', 'memberId', 'status', 'note', 'updatedAt'],
   Comments: ['id', 'eventId', 'memberId', 'text', 'createdAt'],
   Media: ['id', 'eventId', 'memberId', 'type', 'fileId', 'youtubeId', 'mimeType', 'caption', 'createdAt']
@@ -172,6 +172,10 @@ function sh_(name) {
     s.setFrozenRows(1);
     const def = ss.getSheetByName('シート1') || ss.getSheetByName('Sheet1');
     if (def && ss.getSheets().length > 1) { try { ss.deleteSheet(def); } catch (e) {} }
+  } else if (s.getLastColumn() < HEADERS[name].length) {
+    // 列を追加した版へ更新したとき、見出し行を最新にする（既存データはそのまま）
+    s.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]).setFontWeight('bold');
+    s.getRange(2, 1, Math.max(1, s.getMaxRows() - 1), HEADERS[name].length).setNumberFormat('@');
   }
   return s;
 }
@@ -486,7 +490,7 @@ function eventView_(ev, user, map, joins) {
     id: ev.id, ownerId: ev.ownerId, ownerName: (map[ev.ownerId] || {}).nickname || '(退会者)',
     title: ev.title, siteName: ev.siteName, address: ev.address,
     lat: ev.lat === '' ? null : Number(ev.lat), lng: ev.lng === '' ? null : Number(ev.lng),
-    startDate: ev.startDate, endDate: ev.endDate, meetTime: ev.meetTime, capacity: ev.capacity, fee: ev.fee,
+    startDate: ev.startDate, endDate: ev.endDate, startTime: ev.startTime || '', endTime: ev.endTime || '', meetTime: ev.meetTime, capacity: ev.capacity, fee: ev.fee,
     style: ev.style, description: ev.description, rules: ev.rules,
     hasPhoto: !!ev.photoFileId, hasVideo: !!ev.videoFileId, hasAudio: !!ev.audioFileId,
     photoFileId: ev.photoFileId, videoFileId: ev.videoFileId, audioFileId: ev.audioFileId,
@@ -543,17 +547,30 @@ function eventDetail_(ev, user) {
   return view;
 }
 
+// 「HH:MM」形式だけ受け付ける（それ以外は空）
+function hhmm_(v) {
+  const m = String(v || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return '';
+  return ('0' + m[1]).slice(-2) + ':' + m[2];
+}
+
 function actSaveEvent_(req, user) {
   const e = req.event || {};
   const title = cleanText_(e.title, 60);
   if (!title) return { ok: false, error: 'タイトルを入力してください' };
   if (!e.startDate) return { ok: false, error: '開始日を入力してください' };
+  const sd = String(e.startDate), ed = String(e.endDate || e.startDate);
+  if (ed < sd) return { ok: false, error: '終了日は開始日以降にしてください' };
+  if (ed === sd && hhmm_(e.startTime) && hhmm_(e.endTime) && hhmm_(e.endTime) < hhmm_(e.startTime)) {
+    return { ok: false, error: '同じ日の場合、終了時間は開始時間より後にしてください' };
+  }
   const lat = e.lat === '' || e.lat === null || e.lat === undefined ? '' : Number(e.lat);
   const lng = e.lng === '' || e.lng === null || e.lng === undefined ? '' : Number(e.lng);
   const fields = {
     title: title, siteName: cleanText_(e.siteName, 80), address: cleanText_(e.address, 150),
     lat: (lat === '' || isNaN(lat)) ? '' : String(lat), lng: (lng === '' || isNaN(lng)) ? '' : String(lng),
     startDate: cleanText_(e.startDate, 10), endDate: cleanText_(e.endDate || e.startDate, 10),
+    startTime: hhmm_(e.startTime), endTime: hhmm_(e.endTime),
     meetTime: cleanText_(e.meetTime, 20), capacity: cleanText_(e.capacity, 4), fee: cleanText_(e.fee, 40),
     style: cleanText_(e.style, 30), description: cleanText_(e.description, 3000), rules: cleanText_(e.rules, 1500)
   };
@@ -907,7 +924,7 @@ function evText_(ev) {
   ev = ev || {};
   return [
     'タイトル: ' + (ev.title || ''), 'キャンプ場: ' + (ev.siteName || ''), '住所: ' + (ev.address || ''),
-    '日程: ' + (ev.startDate || '') + (ev.endDate && ev.endDate !== ev.startDate ? '〜' + ev.endDate : ''),
+    '日程: ' + (ev.startDate || '') + (ev.startTime ? ' ' + ev.startTime : '') + ' 〜 ' + (ev.endDate || ev.startDate || '') + (ev.endTime ? ' ' + ev.endTime : ''),
     '集合時刻: ' + (ev.meetTime || ''), '定員: ' + (ev.capacity || '指定なし'), '費用: ' + (ev.fee || ''),
     'スタイル: ' + (ev.style || ''), '説明: ' + (ev.description || ''), 'ルール: ' + (ev.rules || '')
   ].join('\n');

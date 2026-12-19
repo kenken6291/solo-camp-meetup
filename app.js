@@ -76,9 +76,14 @@
     if (isNaN(d)) return s;
     return `${d.getMonth() + 1}/${d.getDate()}(${'日月火水木金土'[d.getDay()]})`;
   }
+  // 日程（開始・終了の日時）例：2026年 12/24(木) 15:00 〜 12/25(金) 10:00
   function fmtRange(ev) {
-    const a = fmtDate(ev.startDate), b = fmtDate(ev.endDate);
-    return (ev.startDate ? ev.startDate.slice(0, 4) + '年 ' : '') + a + (b && b !== a ? ' 〜 ' + b : '');
+    const a = fmtDate(ev.startDate), b = fmtDate(ev.endDate || ev.startDate);
+    const st = ev.startTime || '', et = ev.endTime || '';
+    let s = (ev.startDate ? ev.startDate.slice(0, 4) + '年 ' : '') + a + (st ? ' ' + st : '');
+    if (b && b !== a) s += ' 〜 ' + b + (et ? ' ' + et : '');
+    else if (et) s += ' 〜 ' + et;
+    return s;
   }
   function fmtDateTime(iso) {
     const d = new Date(iso);
@@ -152,7 +157,7 @@
   }
 
   function eventShareText(ev) {
-    return `【ソロキャン集合】${ev.title}\n📅 ${fmtRange(ev)}${ev.meetTime ? ' ' + ev.meetTime : ''}\n` +
+    return `【ソロキャン集合】${ev.title}\n📅 ${fmtRange(ev)}${ev.meetTime ? '（' + ev.meetTime + '）' : ''}\n` +
       (ev.siteName ? `📍 ${ev.siteName}\n` : '') + `${eventLink(ev.id)}\n${ev.visibility === 'public' || ev.isPublic ? '※ログインなしで誰でも見られます（参加・書き込みは会員登録）' : '※見るにはログインが必要です（' + (ev.visibility === 'all' || ev.isPublicAll ? '会員登録すれば誰でも見られます' : '共有された方のみ表示') + '）'}`;
   }
 
@@ -499,7 +504,7 @@
     return `<article class="ev-card" data-id="${esc(ev.id)}">
       <div>${vis}${st}</div>
       <h3>${esc(ev.title)}</h3>
-      <div class="meta">📅 ${esc(fmtRange(ev))}${ev.meetTime ? ' ' + esc(ev.meetTime) : ''}</div>
+      <div class="meta">📅 ${esc(fmtRange(ev))}${ev.meetTime ? '（' + esc(ev.meetTime) + '）' : ''}</div>
       ${ev.siteName ? `<div class="meta">📍 ${esc(ev.siteName)}</div>` : ''}
       <div class="meta">🙋 参加 ${ev.goingCount}${ev.capacity ? '/' + esc(ev.capacity) : ''}${ev.maybeCount ? '・たぶん ' + ev.maybeCount : ''}　${esc(ev.style || '')}</div>
     </article>`;
@@ -834,7 +839,7 @@
     closeAllModals();
     switchTab('edit');
     const f = $('#eventForm');
-    ['id', 'title', 'siteName', 'address', 'startDate', 'endDate', 'meetTime', 'capacity', 'fee', 'style', 'description', 'rules']
+    ['id', 'title', 'siteName', 'address', 'startDate', 'startTime', 'endDate', 'endTime', 'meetTime', 'capacity', 'fee', 'style', 'description', 'rules']
       .forEach(k => { if (f[k]) f[k].value = ev[k] === null || ev[k] === undefined ? '' : ev[k]; });
     f.lat.value = ev.lat === null ? '' : ev.lat;
     f.lng.value = ev.lng === null ? '' : ev.lng;
@@ -844,8 +849,9 @@
 
   function saveEvent(f) {
     if (f.endDate.value && f.endDate.value < f.startDate.value) { toast('終了日は開始日以降にしてください', true); return; }
+    if ((!f.endDate.value || f.endDate.value === f.startDate.value) && f.startTime.value && f.endTime.value && f.endTime.value < f.startTime.value) { toast('同じ日の場合、終了時間は開始時間より後にしてください（翌日までなら終了日を選んでください）', true); return; }
     const event = {};
-    ['id', 'title', 'siteName', 'address', 'startDate', 'endDate', 'meetTime', 'capacity', 'fee', 'style', 'description', 'rules', 'lat', 'lng']
+    ['id', 'title', 'siteName', 'address', 'startDate', 'startTime', 'endDate', 'endTime', 'meetTime', 'capacity', 'fee', 'style', 'description', 'rules', 'lat', 'lng']
       .forEach(k => { event[k] = f[k].value.trim(); });
     stopMic();
     run(async () => {
@@ -866,7 +872,7 @@
 
   function formEventData() {
     const f = $('#eventForm'), o = {};
-    ['title', 'siteName', 'address', 'startDate', 'endDate', 'meetTime', 'capacity', 'fee', 'style', 'description', 'rules'].forEach(k => { o[k] = f[k].value; });
+    ['title', 'siteName', 'address', 'startDate', 'startTime', 'endDate', 'endTime', 'meetTime', 'capacity', 'fee', 'style', 'description', 'rules'].forEach(k => { o[k] = f[k].value; });
     return o;
   }
 
@@ -910,7 +916,8 @@
       <div>${vis}</div>
       <h2>${esc(ev.title)}</h2>
       <dl class="meta-grid">
-        <dt>日程</dt><dd>${esc(fmtRange(ev))}${ev.meetTime ? '　' + esc(ev.meetTime) : ''}</dd>
+        <dt>日程</dt><dd>${esc(fmtRange(ev))}</dd>
+        ${ev.meetTime ? `<dt>集合の目安</dt><dd>${esc(ev.meetTime)}</dd>` : ''}
         ${ev.siteName ? `<dt>キャンプ場</dt><dd>${esc(ev.siteName)}</dd>` : ''}
         ${ev.address ? `<dt>場所</dt><dd>${esc(ev.address)}</dd>` : ''}
         <dt>スタイル</dt><dd>${esc(ev.style || '')}</dd>
