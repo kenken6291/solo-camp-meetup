@@ -21,7 +21,7 @@
  * ※ コードを変更したら「デプロイ → デプロイを管理 → 編集 → バージョン：新バージョン」で再デプロイしてください。
  */
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const APP_NAME = 'ソロキャン集合';
 const SESSION_SEC = 21600; // 6時間
 const MAX_FAIL = 5;
@@ -263,6 +263,14 @@ function sendMail_(to, subject, body) {
   MailApp.sendEmail({ to: to, subject: '【' + APP_NAME + '】' + subject, body: body, name: APP_NAME });
 }
 
+function mailErrorHint_(err) {
+  const m = String(err && err.message || err);
+  if (/authoriz|permission|権限|承認/i.test(m)) return 'GAS のメール送信の権限が未承認です。エディタで testMail を実行して承認し、新バージョンで再デプロイしてください';
+  if (/quota|limit|too many|上限/i.test(m)) return '1日のメール送信上限に達しました。明日もう一度お試しください';
+  if (/invalid|無効/i.test(m)) return 'メールアドレスが正しくない可能性があります';
+  return m.slice(0, 120);
+}
+
 function actPing_() {
   return { ok: true, app: APP_NAME, version: APP_VERSION };
 }
@@ -290,19 +298,25 @@ function actRegister_(req) {
     do { code = 'SC-' + randStr_(6, 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'); } while (users.some(u => u.code === code));
     const temp = tempPassword_();
     const salt = randStr_(16);
-    append_('Users', {
-      memberId: uid_('M'), code: code, nickname: nickname, email: email, salt: salt, hash: hash_(temp, salt),
-      mustChange: '1', failCount: '0', lockUntil: '', contacts: '[]', agreedAt: nowIso_(),
-      createdAt: nowIso_(), lastLogin: '', status: 'active'
-    });
-    sendMail_(email, '仮パスワードのお知らせ',
+    // 先にメールを送り、送れたときだけ会員登録する（送信失敗で「登録済み」にならないように）
+    try {
+      sendMail_(email, '仮パスワードのお知らせ',
       nickname + ' さん\n\n' + APP_NAME + ' へのご登録ありがとうございます。\n\n' +
       '仮パスワード： ' + temp + '\n' +
       'あなたの会員コード： ' + code + '\n\n' +
       '下記からログインし、最初にパスワードを変更してください。\n' + siteUrl_() + '\n\n' +
       '※会員コードは、家族や友人に「共有相手」として登録してもらうときに使います。\n' +
       '※このメールに心当たりがない場合は破棄してください。');
-    return { ok: true, message: '仮パスワードをメールで送りました。メールを確認してログインしてください。' };
+    } catch (err) {
+      console.error('メール送信失敗: ' + err);
+      return { ok: false, error: 'メールを送信できませんでした（' + mailErrorHint_(err) + '）。登録は行っていません。' };
+    }
+    append_('Users', {
+      memberId: uid_('M'), code: code, nickname: nickname, email: email, salt: salt, hash: hash_(temp, salt),
+      mustChange: '1', failCount: '0', lockUntil: '', contacts: '[]', agreedAt: nowIso_(),
+      createdAt: nowIso_(), lastLogin: '', status: 'active'
+    });
+    return { ok: true, message: '仮パスワードをメールで送りました。届かない場合は迷惑メールフォルダもご確認ください。' };
   });
 }
 
@@ -343,12 +357,17 @@ function actForgot_(req) {
     const u = findUserBy_('email', email);
     if (!u || u.status === 'disabled') return generic;
     const temp = tempPassword_();
-    u.salt = randStr_(16); u.hash = hash_(temp, u.salt); u.mustChange = '1'; u.failCount = '0'; u.lockUntil = '';
-    update_('Users', u._row, u);
-    sendMail_(u.email, '仮パスワード再発行のお知らせ',
+    try {
+      sendMail_(u.email, '仮パスワード再発行のお知らせ',
       u.nickname + ' さん\n\n仮パスワードを再発行しました。\n\n仮パスワード： ' + temp + '\n\n' +
       'ログイン後、新しいパスワードに変更してください。\n' + siteUrl_() + '\n\n' +
       '※お心当たりがない場合は、このメールを破棄してください（以前のパスワードは使えなくなっています。仮パスワードでログインして変更してください）。');
+    } catch (err) {
+      console.error('メール送信失敗: ' + err);
+      return { ok: false, error: 'メールを送信できませんでした（' + mailErrorHint_(err) + '）。パスワードは変更していません。' };
+    }
+    u.salt = randStr_(16); u.hash = hash_(temp, u.salt); u.mustChange = '1'; u.failCount = '0'; u.lockUntil = '';
+    update_('Users', u._row, u);
     return generic;
   });
 }
@@ -888,6 +907,18 @@ function actTts_(req, user) {
 }
 
 /* ========================= 初期設定用（手動実行） ========================= */
+
+/**
+ * メール送信テスト（エディタで ▶ 実行）
+ * 初回はメール送信の権限承認画面が出ます → 許可してください。
+ * 自分の Gmail にテストメールが届けば OK。残り送信可能数もログに出ます。
+ */
+function testMail() {
+  const me = Session.getEffectiveUser().getEmail();
+  Logger.log('本日の残り送信可能数: ' + MailApp.getRemainingDailyQuota());
+  sendMail_(me, '送信テスト', 'このメールが届けば、' + APP_NAME + ' のメール送信は正常です。\n' + siteUrl_());
+  Logger.log('送信しました → ' + me);
+}
 
 /** エディタから一度実行すると、シート・フォルダ作成と権限承認が済みます */
 function setup() {
