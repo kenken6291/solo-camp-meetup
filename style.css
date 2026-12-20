@@ -251,3 +251,13 @@ body.guest .member-only { display: none !important; }
 .lightbox .lb-close { position: absolute; top: 10px; right: 14px; font-size: 2rem; color: #fff; background: none; border: 0; cursor: pointer; }
 .lightbox .lb-nav { position: absolute; top: 50%; transform: translateY(-50%); font-size: 2.4rem; color: #fff; background: rgba(255,255,255,.12); border: 0; border-radius: 50%; width: 48px; height: 48px; cursor: pointer; }
 .lightbox .lb-prev { left: 10px; } .lightbox .lb-next { right: 10px; }
+
+/* 写真から読み取り */
+.photo-read-box { background: rgba(47,122,224,.06); border: 1px dashed var(--line); border-radius: 12px; padding: .5em .7em; }
+.photo-read-box p { margin: 0 0 .4em; }
+.photo-read-box #photoReadHint { width: 100%; margin-top: .4em; }
+.check-inline { display: inline-flex; align-items: center; gap: .3em; font-weight: normal; }
+.check-inline input { width: auto; margin: 0; }
+.photo-read-result { margin-top: .4em; padding: .5em .7em; border-radius: 10px; background: rgba(255,255,255,.6); font-size: .86rem; line-height: 1.6; }
+.photo-read-result ul { margin: .2em 0; padding-left: 1.2em; }
+.photo-read-result .warn { color: #b5541b; }

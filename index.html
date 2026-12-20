@@ -154,6 +154,17 @@
       <div class="panel-head"><h2 id="editTitle">集合を作成</h2></div>
       <form id="eventForm" class="form-grid">
         <input type="hidden" name="id">
+        <div class="full photo-read-box">
+          <p class="label-like">📸 イベントの写真から入力 <span class="small-text">（チラシ・ポスター・告知画面のスクショなど）</span></p>
+          <p class="small-text">写真を選ぶと Gemini が内容を読み取り、タイトル・日程・場所・費用などを下の欄に入れます。保存前に必ず内容を確認してください。</p>
+          <div class="row gap wrap">
+            <label class="btn small primary">📷 写真を選んで読み取る<input type="file" id="photoReadInput" accept="image/*,application/pdf" multiple hidden></label>
+            <label class="small-text check-inline"><input type="checkbox" id="photoReadAttach" checked> 読み取った写真をアルバムにも登録</label>
+          </div>
+          <input id="photoReadHint" maxlength="300" placeholder="補足（任意）例：2枚目は裏面です／日付は来年の分です" autocomplete="off">
+          <p class="small-text note">一度に4枚まで（PDFも可）。写真は自動で縮小して送ります。</p>
+          <div id="photoReadResult" class="photo-read-result" hidden></div>
+        </div>
         <label class="full">タイトル *<input name="title" maxlength="60" required placeholder="例：冬の湖畔ソロキャン集合"></label>
         <label>キャンプ場名<input name="siteName" maxlength="80"></label>
         <label>住所・場所<span class="row"><input name="address" maxlength="150"><button type="button" class="btn small" id="geocodeBtn">地図で探す</button></span></label>

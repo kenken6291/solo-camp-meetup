@@ -21,7 +21,7 @@
  * ※ コードを変更したら「デプロイ → デプロイを管理 → 編集 → バージョン：新バージョン」で再デプロイしてください。
  */
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 const APP_NAME = 'ソロキャン集合';
 const SESSION_SEC = 21600; // 6時間
 const MAX_FAIL = 5;
@@ -71,7 +71,7 @@ function doPost(e) {
       join: actJoin_, comment: actComment_, deleteComment: actDeleteComment_,
       uploadFile: actUploadFile_, getFile: actGetFile_, removeFile: actRemoveFile_,
       addMedia: actAddMedia_, removeMedia: actRemoveMedia_,
-      ai: actAi_, tts: actTts_, aiInfo: actAiInfo_,
+      ai: actAi_, tts: actTts_, aiInfo: actAiInfo_, readEventPhoto: actReadEventPhoto_,
       resolveMapLink: actResolveMapLink_
     };
     if (!authed[action]) return out_({ ok: false, error: '不明な操作です: ' + action });
@@ -978,6 +978,92 @@ function actAiInfo_() {
     keyCount: apiKeys_().length,
     models: { helium: prop_('MODEL_HELIUM', 'gemini-3.8-flash'), neon: prop_('MODEL_NEON', 'gemini-4-argon'), carbon: prop_('MODEL_CARBON', 'gemini-4-argon'), tts: prop_('TTS_MODEL', 'gemini-3.8-flash-tts') }
   };
+}
+
+/* ========================= 写真・チラシから集合を読み取り ========================= */
+
+const STYLE_OPTIONS = ['各自ソロ設営・ゆる交流', '焚き火だけ一緒に', '夕食を持ち寄り', 'デイキャンプ（宿泊なし）', '車中泊ミックス'];
+const PHOTO_READ_MAX = 4;                    // 一度に読み取れる枚数
+const PHOTO_READ_MAX_BYTES = 6 * 1024 * 1024; // 合計サイズの上限（base64 デコード後）
+
+function jsonFromText_(text) {
+  let t = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  try { return JSON.parse(t); } catch (e) { /* 次へ */ }
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch (e) { /* 次へ */ } }
+  return null;
+}
+
+function ymd_(v) {
+  const m = String(v || '').trim().match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+  if (!m) return '';
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+  return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+}
+
+function actReadEventPhoto_(req, user) {
+  const imgs = Array.isArray(req.images) ? req.images.slice(0, PHOTO_READ_MAX) : [];
+  if (!imgs.length) return { ok: false, error: '写真を選んでください' };
+  let total = 0;
+  const parts = [];
+  imgs.forEach(im => {
+    const mime = String(im && im.mimeType || '');
+    const data = String(im && im.data || '');
+    if (!/^(image\/(jpeg|png|webp|heic|heif)|application\/pdf)$/.test(mime) || !data) throw new Error('対応していないファイルです（写真またはPDF）');
+    total += Math.floor(data.length * 3 / 4);
+    parts.push({ inlineData: { mimeType: mime, data: data } });
+  });
+  if (total > PHOTO_READ_MAX_BYTES) return { ok: false, error: '写真の合計サイズが大きすぎます（6MBまで）。枚数を減らしてください' };
+
+  const todayJst = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+  const hint = cleanText_(req.hint, 300);
+  const prompt =
+    'この写真（イベントのチラシ・ポスター・告知画面・案内板・SNSのスクリーンショットなど）から、キャンプやアウトドアの集合・イベントの情報を読み取ってください。\n' +
+    '今日の日付は ' + todayJst + '（日本時間）です。年が書かれていない日付は、今日以降で最も近い日付として年を補ってください。\n' +
+    '写真に書かれていないことは推測で埋めず、空文字 "" にしてください。複数枚ある場合は同じイベントの資料としてまとめて読み取ってください。\n' +
+    (hint ? '利用者からの補足: ' + hint + '\n' : '') +
+    '\n次のキーを持つ JSON オブジェクトだけを出力してください（前置き・説明・コードブロック記号は不要）。\n' +
+    '{\n' +
+    '  "title": "イベント名（60字以内）",\n' +
+    '  "siteName": "キャンプ場・会場名（80字以内）",\n' +
+    '  "address": "住所・場所（150字以内）",\n' +
+    '  "startDate": "YYYY-MM-DD",\n' +
+    '  "startTime": "HH:MM（24時間制）",\n' +
+    '  "endDate": "YYYY-MM-DD",\n' +
+    '  "endTime": "HH:MM（24時間制）",\n' +
+    '  "meetTime": "集合・受付の目安（20字以内。例：受付13時〜）",\n' +
+    '  "capacity": "定員の数字のみ（例：30）",\n' +
+    '  "fee": "費用・参加費（40字以内）",\n' +
+    '  "style": "次のうち最も近いもの。当てはまらなければ空文字：' + STYLE_OPTIONS.join(' / ') + '",\n' +
+    '  "description": "内容・プログラム・持ち物・申込方法・連絡先・主催者などを、読みやすく整理した説明文（800字以内）",\n' +
+    '  "rules": "注意事項・ルール・禁止事項（400字以内）",\n' +
+    '  "unclear": "読み取れなかった・自信がない項目のメモ（短く）"\n' +
+    '}';
+
+  const mode = MODES[req.mode] ? req.mode : 'auto';
+  const thinking = THINKING[req.thinking] || 'low';
+  const payload = {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT + '写真から文字を正確に読み取り、指定された JSON 形式だけで答えてください。' }] },
+    contents: [{ role: 'user', parts: parts.concat([{ text: prompt }]) }],
+    generationConfig: { temperature: 0.2, maxOutputTokens: 4096, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: thinking } }
+  };
+  const r = geminiCall_(modelChain_(modelFor_(mode, 'photo')), payload);
+  const j = jsonFromText_(textOf_(r.json));
+  if (!j || typeof j !== 'object') throw new Error('写真から内容を読み取れませんでした。文字がはっきり写った写真でお試しください。');
+
+  const style = STYLE_OPTIONS.indexOf(String(j.style || '').trim()) >= 0 ? String(j.style).trim() : '';
+  const cap = String(j.capacity || '').replace(/[^\d]/g, '').slice(0, 3);
+  const ev = {
+    title: cleanText_(j.title, 60), siteName: cleanText_(j.siteName, 80), address: cleanText_(j.address, 150),
+    startDate: ymd_(j.startDate), startTime: hhmm_(j.startTime), endDate: ymd_(j.endDate), endTime: hhmm_(j.endTime),
+    meetTime: cleanText_(j.meetTime, 20), capacity: cap && Number(cap) > 0 ? cap : '', fee: cleanText_(j.fee, 40),
+    style: style, description: cleanText_(j.description, 3000), rules: cleanText_(j.rules, 1500)
+  };
+  if (ev.endDate && ev.startDate && ev.endDate < ev.startDate) ev.endDate = '';
+  const filled = Object.keys(ev).filter(k => ev[k]).length;
+  if (!filled) return { ok: false, error: 'イベントの情報が見つかりませんでした。チラシや告知の文字が写った写真を選んでください。' };
+  return { ok: true, event: ev, unclear: cleanText_(j.unclear, 300), filled: filled, model: r.model, keyIndex: r.keyIndex };
 }
 
 /* ========================= Gemini TTS ========================= */

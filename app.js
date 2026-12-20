@@ -426,7 +426,8 @@
     // 集合フォーム
     $('#eventForm').addEventListener('submit', e => { e.preventDefault(); saveEvent(e.target); });
     $('#cancelEdit').addEventListener('click', () => resetEventForm());
-    $('#geocodeBtn').addEventListener('click', geocode);
+    $('#geocodeBtn').addEventListener('click', () => geocode());
+    $('#eventForm').style.addEventListener('change', e => { e.target.dataset.touched = '1'; });
     $('#clearPin').addEventListener('click', () => setEditPin(null));
     $('#mapLinkBtn').addEventListener('click', () => registerFromMapLink($('#mapLinkInput').value));
     $('#mapLinkInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); registerFromMapLink(e.target.value); } });
@@ -441,6 +442,7 @@
     $('#aiAnnounceBtn').addEventListener('click', aiAnnounceFromForm);
     $('#formMediaInput').addEventListener('change', e => { addPendingFiles(e.target.files); e.target.value = ''; });
     $('#formYtAdd').addEventListener('click', addPendingYoutube);
+    $('#photoReadInput').addEventListener('change', e => { const files = Array.from(e.target.files || []); e.target.value = ''; readEventFromPhotos(files); });
     $('#formYtInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addPendingYoutube(); } });
 
     // 共有相手
@@ -582,18 +584,24 @@
     if (center) editMap.setView(ll, Math.max(editMap.getZoom(), 12));
   }
 
-  async function geocode() {
+  async function geocode(quiet) {
+    quiet = quiet === true;
     const f = $('#eventForm');
-    const q = (f.address.value || f.siteName.value).trim();
-    if (!q) { toast('住所かキャンプ場名を入力してください', true); return; }
+    const tries = [f.address.value, f.siteName.value].map(x => (x || '').trim()).filter(Boolean);
+    if (!tries.length) { if (!quiet) toast('住所かキャンプ場名を入力してください', true); return; }
     loading(true, '場所を検索中…');
     try {
-      const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ja&q=' + encodeURIComponent(q));
-      const j = await res.json();
-      if (!j.length) { toast('見つかりませんでした。地図をタップしてピンを置いてください', true); return; }
-      setEditPin([Number(j[0].lat), Number(j[0].lon)], true);
-      toast('ピンを置きました（ドラッグで微調整できます）');
-    } catch (e) { toast('場所の検索に失敗しました', true); }
+      for (const q of tries) {
+        const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ja&q=' + encodeURIComponent(q));
+        const j = await res.json();
+        if (j.length) {
+          setEditPin([Number(j[0].lat), Number(j[0].lon)], true);
+          if (!quiet) toast('ピンを置きました（ドラッグで微調整できます）');
+          return;
+        }
+      }
+      toast(quiet ? '地図の場所は自動で見つかりませんでした。地図をタップしてピンを置いてください' : '見つかりませんでした。地図をタップしてピンを置いてください', true);
+    } catch (e) { if (!quiet) toast('場所の検索に失敗しました', true); }
     finally { loading(false); }
   }
 
@@ -666,6 +674,79 @@
     if (nameHint && !f.siteName.value.trim()) f.siteName.value = nameHint.slice(0, 80);
     $('#mapLinkInput').value = '';
     toast('場所を登録しました' + (nameHint ? '：' + nameHint : '') + '（ピンはドラッグで微調整できます）');
+  }
+
+  /* ---------- イベントの写真から Gemini で読み取り ---------- */
+  const PHOTO_READ_FIELDS = { title: 'タイトル', siteName: 'キャンプ場名', address: '住所・場所', startDate: '開始日', startTime: '開始時間',
+    endDate: '終了日', endTime: '終了時間', meetTime: '集合の目安', capacity: '定員', fee: '費用', style: 'スタイル', description: '説明', rules: 'ルール' };
+
+  async function readEventFromPhotos(files) {
+    if (!files.length) return;
+    const valid = files.filter(f => /^image\//.test(f.type) || f.type === 'application/pdf');
+    if (valid.length < files.length) toast('写真・PDF以外のファイルは除きました', true);
+    if (!valid.length) return;
+    if (valid.length > 4) toast('一度に読み取れるのは4枚までです（最初の4枚を使います）', true);
+    const use = valid.slice(0, 4);
+    const res = await run(async () => {
+      loading(true, '写真を準備中…');
+      const images = [];
+      try {
+        for (const f of use) {
+          if (f.type === 'application/pdf') {
+            if (f.size > 5 * 1024 * 1024) throw new Error(`${f.name}：PDFは5MBまでです`);
+            images.push({ mimeType: 'application/pdf', data: await fileToBase64(f) });
+          } else {
+            // 小さな文字も読めるよう少し大きめに縮小
+            images.push({ mimeType: 'image/jpeg', data: await resizeImage(f, 2000) });
+          }
+        }
+      } finally { loading(false); }
+      return api('readEventPhoto', { images, hint: $('#photoReadHint').value.trim(), mode: state.ai.mode, thinking: state.ai.thinking },
+        { text: 'Gemini が写真を読み取っています…' });
+    });
+    if (!res) return;
+    applyPhotoReadResult(res);
+    if ($('#photoReadAttach').checked) {
+      const imgs = use.filter(f => /^image\//.test(f.type));
+      if (imgs.length) { pendingMedia = pendingMedia.concat(imgs.map(file => ({ type: 'photo', file, label: file.name }))); renderPendingMedia(); }
+    }
+  }
+
+  function applyPhotoReadResult(res) {
+    const f = $('#eventForm');
+    const ev = res.event || {};
+    const keys = Object.keys(PHOTO_READ_FIELDS).filter(k => ev[k]);
+    const conflicts = keys.filter(k => f[k] && f[k].value.trim() && f[k].value.trim() !== String(ev[k]) && !(k === 'style' && !f.style.dataset.touched));
+    let overwrite = true;
+    if (conflicts.length) {
+      overwrite = confirm(`すでに入力されている項目があります（${conflicts.map(k => PHOTO_READ_FIELDS[k]).join('・')}）。\n写真の内容で上書きしますか？\n\nOK＝上書き／キャンセル＝空欄だけ埋める`);
+    }
+    const applied = [];
+    keys.forEach(k => {
+      const el = f[k];
+      if (!el) return;
+      const cur = el.value.trim();
+      const isDefaultStyle = k === 'style' && !f.style.dataset.touched;
+      if (cur && !overwrite && !isDefaultStyle) return;
+      el.value = ev[k];
+      applied.push(k);
+    });
+    // 終了日が空なら開始日と同じに
+    if (f.startDate.value && !f.endDate.value) f.endDate.value = f.startDate.value;
+
+    const box = $('#photoReadResult');
+    box.innerHTML = `<b>✅ ${applied.length} 項目を入力しました</b>（${esc(res.model || 'Gemini')}）` +
+      (applied.length ? `<ul>${applied.map(k => `<li>${esc(PHOTO_READ_FIELDS[k])}：${esc(String(ev[k]).length > 40 ? String(ev[k]).slice(0, 40) + '…' : ev[k])}</li>`).join('')}</ul>` : '') +
+      (res.unclear ? `<div class="warn">⚠ 要確認：${esc(res.unclear)}</div>` : '') +
+      `<div class="small-text">AIの読み取りは間違うことがあります。日付・時間・費用は写真と見比べてください。</div>`;
+    box.hidden = false;
+
+    // 場所が読み取れて、まだピンが無ければ地図で検索
+    if (!f.lat.value && (ev.address || ev.siteName)) {
+      if (!editMap) initEditMap();
+      setTimeout(() => geocode(true), 200);
+    }
+    toast(`写真から ${applied.length} 項目を入力しました。内容を確認して保存してください`);
   }
 
   /* ================= アルバム（写真・動画・YouTube） ================= */
@@ -833,6 +914,8 @@
     pendingMedia = []; renderPendingMedia();
     $('#formYtInput').value = ''; $('#formMediaCaption').value = '';
     $('#editTitle').textContent = '集合を作成';
+    delete f.style.dataset.touched;
+    $('#photoReadResult').hidden = true; $('#photoReadResult').innerHTML = ''; $('#photoReadHint').value = '';
   }
 
   function editEvent(ev) {
@@ -843,6 +926,7 @@
       .forEach(k => { if (f[k]) f[k].value = ev[k] === null || ev[k] === undefined ? '' : ev[k]; });
     f.lat.value = ev.lat === null ? '' : ev.lat;
     f.lng.value = ev.lng === null ? '' : ev.lng;
+    f.style.dataset.touched = '1';
     $('#editTitle').textContent = '集合を編集';
     setTimeout(() => { if (ev.lat !== null) setEditPin([ev.lat, ev.lng], true); else setEditPin(null); }, 150);
   }
