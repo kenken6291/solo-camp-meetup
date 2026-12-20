@@ -333,17 +333,19 @@
     });
   }
 
+  function setVersionLabels(text) {
+    ['#versionLabel', '#versionLabel2'].forEach(id => { const el = $(id); if (el) el.textContent = text; });
+    $$('[data-version-label]').forEach(el => { el.textContent = text; });
+  }
+
   async function pingServer() {
     const label = `${C.APP_NAME || 'ソロキャン集合'} v${C.VERSION || '-'}`;
-    $('#versionLabel').textContent = label;
-    $('#versionLabel2').textContent = label;
+    setVersionLabels(label);
     try {
       const r = await api('ping', {}, { loading: false });
-      const full = `${label}（サーバー v${r.version}）`;
-      $('#versionLabel').textContent = full;
-      $('#versionLabel2').textContent = full;
+      setVersionLabels(`${label}（サーバー v${r.version}）`);
     } catch (e) {
-      $('#versionLabel').textContent = label + '（サーバー未接続）';
+      setVersionLabels(label + '（サーバー未接続）');
     }
   }
 
@@ -426,6 +428,7 @@
     // 集合フォーム
     $('#eventForm').addEventListener('submit', e => { e.preventDefault(); saveEvent(e.target); });
     $('#cancelEdit').addEventListener('click', () => resetEventForm());
+    $('#closeEdit').addEventListener('click', closeEventForm);
     $('#geocodeBtn').addEventListener('click', () => geocode());
     $('#eventForm').style.addEventListener('change', e => { e.target.dataset.touched = '1'; });
     $('#clearPin').addEventListener('click', () => setEditPin(null));
@@ -916,6 +919,20 @@
     $('#editTitle').textContent = '集合を作成';
     delete f.style.dataset.touched;
     $('#photoReadResult').hidden = true; $('#photoReadResult').innerHTML = ''; $('#photoReadHint').value = '';
+  }
+
+  // 入力途中の内容があるか
+  function eventFormDirty() {
+    const f = $('#eventForm');
+    const keys = ['title', 'siteName', 'address', 'startDate', 'startTime', 'endDate', 'endTime', 'meetTime', 'capacity', 'fee', 'description', 'rules', 'lat'];
+    return keys.some(k => f[k] && f[k].value.trim()) || pendingMedia.length > 0;
+  }
+
+  function closeEventForm() {
+    if (eventFormDirty() && !confirm('入力中の内容は保存されません。閉じてもよろしいですか？')) return;
+    stopMic();
+    resetEventForm();
+    switchTab('list');
   }
 
   function editEvent(ev) {
